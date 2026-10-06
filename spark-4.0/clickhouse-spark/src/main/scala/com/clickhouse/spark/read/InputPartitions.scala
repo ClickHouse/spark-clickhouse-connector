@@ -45,7 +45,7 @@ case class ClickHouseInputPartition(
   filterByPartitionId: Boolean,
   candidateNodes: Nodes, // try to use them only when preferredNode unavailable
   preferredNode: Option[NodeSpec] = None, // TODO assigned by ScanBuilder in Spark Driver side
-  partitionIdRange: Option[PartitionIdRange] // no default: None reads only the listed partition id
+  keyRange: Option[PrimaryKeyRange] = None
 ) extends InputPartition {
 
   override def preferredLocations(): Array[String] = preferredNode match {
@@ -53,15 +53,15 @@ case class ClickHouseInputPartition(
     case None => candidateNodes.nodes.map(_.host)
   }
 
-  def partFilterExpr: String = partition match {
-    case NoPartitionSpec => "1=1"
-    case _ if filterByPartitionId =>
-      partitionIdRange match {
-        case Some(range) => range.filterExpr.getOrElse("1=1")
-        case None => s"_partition_id = ${PartitionIdRange.quote(partition.partition_id)}"
-      }
-    case PartitionSpec(partitionValue, _, _, _) =>
-      s"${table.partition_key} = ${compilePartitionFilterValue(partitionValue)}"
+  def partFilterExpr: String = {
+    val partitionFilterExpr = partition match {
+      case NoPartitionSpec => "1=1"
+      case PartitionSpec(_, partitionId, _, _) if filterByPartitionId =>
+        s"_partition_id = '$partitionId'"
+      case PartitionSpec(partitionValue, _, _, _) =>
+        s"${table.partition_key} = ${compilePartitionFilterValue(partitionValue)}"
+    }
+    keyRange.fold(partitionFilterExpr)(range => s"$partitionFilterExpr AND ${range.filterExpr}")
   }
 
   // TODO improve and test
