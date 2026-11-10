@@ -18,6 +18,7 @@ import com.clickhouse.spark.Log4j2CaptureHelper
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.func.StaticFunctionRegistry
 import com.clickhouse.spark.ClickHouseTable
+import com.clickhouse.spark.read.TaskSplit.OneTaskReason.DistributedIndex
 import com.clickhouse.spark.spec.{
   ClusterSpec,
   DistributedEngineSpec,
@@ -33,7 +34,10 @@ import com.clickhouse.spark.spec.{
 }
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
-  READ_DISTRIBUTED_USE_CLUSTER_NODES
+  READ_DISTRIBUTED_USE_CLUSTER_NODES,
+  READ_TASK_SPLIT_STRATEGY,
+  TASK_SPLIT_STRATEGY_ONE_TASK,
+  TASK_SPLIT_STRATEGY_PRIMARY_INDEX
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
 import org.scalatest.concurrent.TimeLimits
@@ -44,70 +48,25 @@ import java.time.{LocalDateTime, ZoneId}
 
 class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with TimeLimits {
 
-  test("planning a single input partition warns about read performance") {
+  test("a read that falls back to one task warns about read performance, saying why") {
+    // the default primaryIndexSplit has no index across the shards of a Distributed table
     val scan = new ClickHouseBatchScan(scanJob(), UserAnalyticsFactory.createCapture())
-    val (partitions, warnings) =
-      captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
-    assert(partitions.length === 1)
-    assert(warnings.exists(_.contains("Reading db.dist as a single partition")))
-    assert(partitions.head.partFilterExpr === "1=1")
-  }
-
-  private val node = NodeSpec("127.0.0.1")
-  private def ps(id: String): PartitionSpec = PartitionSpec(id, id, 1, 1)
-  private def plan(ids: Seq[String], split: Boolean = true): Seq[ClickHouseInputPartition] =
-    ClickHouseInputPartition.plan(tableSpec(), ids.map(ps), split, node)
-
-  test("splitByPartitionId plans _partition_id ranges between sorted distinct listed ids") {
-    // listed out of id order with a duplicate: String order puts "10" before "3"
-    val parts = plan(Seq("3", "1", "10", "1"))
-    assert(parts.map(_.partFilterExpr) === Seq(
-      "_partition_id < '10'",
-      "_partition_id >= '10' AND _partition_id < '3'",
-      "_partition_id >= '3'"
+    val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
+    assert(partitions.toSeq.map(_.filterExpr) === Seq("1=1"))
+    assert(warnings === Seq(
+      "Reading db.dist as one task, which may impact read performance: " + DistributedIndex.message
     ))
-    assert(parts.map(_.partition.partition_id) === Seq("1", "10", "3"))
-    assert(parts.forall(_.filterByPartitionId))
-    // each task reads the range that contains its listed partition
-    assert(parts.forall(p => p.partitionIdRange.exists(_.contains(p.partition.partition_id))))
   }
 
-  test("a single listed partition id plans one task whose range is the whole table") {
-    val parts = plan(Seq("202105"))
-    assert(parts.map(_.partitionIdRange) === Seq(Some(PartitionIdRange(None, None))))
-    assert(parts.map(_.partFilterExpr) === Seq("1=1"))
-  }
-
-  test("a task given no range reads exactly its listed partition id") {
-    val part =
-      ClickHouseInputPartition(tableSpec(), ps("a'b"), filterByPartitionId = true, node, partitionIdRange = None)
-    assert(part.partFilterExpr === "_partition_id = 'a''b'")
-  }
-
-  test("planning many partitions stays fast") {
-    // indexing a List per task made this quadratic: billions of steps for 200k partitions. Takes well under a
-    // second; the limit fails a regression once the slow planning returns, instead of only slowing the build.
-    val ids = (0 until 200000).map(i => f"$i%08d")
-    val parts = failAfter(15.seconds)(plan(ids.reverse))
-    assert(parts.length === ids.length)
-    assert(parts(100000).partFilterExpr === "_partition_id >= '00100000' AND _partition_id < '00100001'")
-  }
-
-  test("without splitByPartitionId every listed spec filters on the partition key as before") {
-    val parts = ClickHouseInputPartition.plan(
-      tableSpec().copy(partition_key = "m"),
-      Seq(ps("1"), ps("2"), ps("2")),
-      splitByPartitionId = false,
-      node
-    )
-    assert(parts.map(_.partFilterExpr) === Seq("m = 1", "m = 2", "m = 2"))
-    assert(parts.forall(_.partitionIdRange.isEmpty))
-  }
-
-  test("an unpartitioned or empty table plans one task reading the whole table") {
-    Seq(true, false).foreach { split =>
-      val parts = ClickHouseInputPartition.plan(tableSpec(), Seq(NoPartitionSpec), split, node)
-      assert(parts.map(_.partFilterExpr) === Seq("1=1"), s"splitByPartitionId=$split")
+  test("a one task read that was asked for is not warned about") {
+    Seq(
+      scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK),
+      scanJob().copy(pushedGroupBy = Some(Nil)),
+      scanJob().copy(maxParallelism = 1)
+    ).foreach { job =>
+      val scan = new ClickHouseBatchScan(job, UserAnalyticsFactory.createCapture())
+      val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
+      assert(partitions.length === 1 && warnings.isEmpty)
     }
   }
 
@@ -214,11 +173,12 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
     lifetime_bytes = None
   )
 
-  // a Distributed table scan without convertDistributedToLocal plans exactly one partition without any I/O
-  private def scanJob(): ScanJobDescription = {
+  // a Distributed table scan without convertDistributedToLocal plans its one task without any I/O
+  private def scanJob(strategy: String = TASK_SPLIT_STRATEGY_PRIMARY_INDEX): ScanJobDescription = {
     val readOptions = new java.util.HashMap[String, String]()
     readOptions.put(READ_DISTRIBUTED_CONVERT_LOCAL.key, "false")
     readOptions.put(READ_DISTRIBUTED_USE_CLUSTER_NODES.key, "false")
+    readOptions.put(READ_TASK_SPLIT_STRATEGY.key, strategy)
     ScanJobDescription(
       node = NodeSpec("127.0.0.1"),
       tz = ZoneId.of("UTC"),
@@ -229,10 +189,12 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
         local_db = "db",
         local_table = "local"
       ),
+      tableColumns = Set.empty,
       cluster = None,
       localTableSpec = None,
       localTableEngineSpec = None,
       readOptions = new ReadOptions(readOptions),
+      maxParallelism = 4,
       functionRegistry = StaticFunctionRegistry
     )
   }
