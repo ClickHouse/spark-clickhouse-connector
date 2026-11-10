@@ -17,6 +17,8 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.spec.{NoPartitionSpec, NodeSpec, Nodes, PartitionSpec, TableSpec}
 import org.apache.spark.sql.connector.read.InputPartition
 import org.apache.spark.sql.connector.read.partitioning.Partitioning
+import com.clickhouse.spark.exception.CHClientException
+import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 import com.clickhouse.spark.spec._
 
 case class ClickHousePartitioning(inputParts: Array[ClickHouseInputPartition]) extends Partitioning {
@@ -74,38 +76,49 @@ case class ClickHouseInputPartition(
     }
 }
 
-object ClickHouseInputPartition {
+/** How a read is split into tasks, once the strategy, the engine and the primary index have been weighed. */
+sealed trait TaskSplit
+
+object TaskSplit {
+
+  /** The whole table in one task; a Distributed table through the Distributed engine. */
+  case object OneTask extends TaskSplit
+
+  /** One task per ClickHouse partition, listed shard by shard for a Distributed table. */
+  case object PartitionSplit extends TaskSplit
+
+  /** One task per range of the primary key. */
+  case class PrimaryIndexSplit(ranges: Seq[PrimaryKeyRange]) extends TaskSplit
 
   /**
-   * Builds the scan tasks for the partitions of one table (or one shard's local table) listed from `system.parts`.
-   *
-   * With `splitByPartitionId`, there is one task per distinct listed partition id, each reading its
-   * [[PartitionIdRange]] from [[PartitionIdRange.cover]], so a partition missing from the listing still falls into
-   * exactly one task.
-   *
-   * Without `splitByPartitionId`, or when the table is listed as unpartitioned / empty ([[NoPartitionSpec]]),
-   * this is one task per listed spec, as before.
+   * Decides the split from the configured `strategy`. Each strategy falls back to one task on its own, never to
+   * another split. Pure: `primaryKeyRanges` is the one costly input and is only evaluated when `primaryIndexSplit`
+   * gets that far; None there falls back to one task.
    */
-  def plan(
-    table: TableSpec,
-    specs: Seq[PartitionSpec],
-    splitByPartitionId: Boolean,
-    nodes: Nodes
-  ): Seq[ClickHouseInputPartition] =
-    if (!splitByPartitionId || specs.exists(_ eq NoPartitionSpec)) {
-      specs.map(ClickHouseInputPartition(table, _, splitByPartitionId, nodes, partitionIdRange = None))
-    } else {
-      // the listing is ordered by (partition, partition_id): dedupe and re-order by id
-      val firstById = specs.groupBy(_.partition_id).map { case (id, ss) => id -> ss.head }
-      PartitionIdRange.coverById(firstById.keys.toSeq).map { case (id, range) =>
-        ClickHouseInputPartition(
-          table,
-          firstById(id),
-          filterByPartitionId = true,
-          nodes,
-          preferredNode = None,
-          partitionIdRange = Some(range)
-        )
-      }
+  def resolve(
+    strategy: String,
+    globalAggregatePushed: Boolean,
+    engine: TableEngineSpec,
+    convertDistributedToLocal: Boolean,
+    useClusterNodesForDistributed: Boolean,
+    primaryKeyRanges: => Option[Seq[PrimaryKeyRange]]
+  ): TaskSplit = {
+    val distributed = engine.isInstanceOf[DistributedEngineSpec]
+    if (distributed && useClusterNodesForDistributed && !convertDistributedToLocal) {
+      throw CHClientException(s"${READ_DISTRIBUTED_USE_CLUSTER_NODES.key} is not supported yet.")
     }
+    // a global aggregate is always one task: an empty task returns a row of ClickHouse's defaults (not NULL) that
+    // Spark would merge in
+    strategy match {
+      case TASK_SPLIT_STRATEGY_ONE_TASK => OneTask
+      case TASK_SPLIT_STRATEGY_PARTITION =>
+        if (globalAggregatePushed) OneTask
+        else if (distributed && !convertDistributedToLocal) OneTask // partitions can't be listed through the engine
+        else PartitionSplit // shard by shard for a Distributed table
+      case TASK_SPLIT_STRATEGY_PRIMARY_INDEX =>
+        if (globalAggregatePushed) OneTask
+        else if (distributed) OneTask // no primary index across shards
+        else primaryKeyRanges.map(PrimaryIndexSplit).getOrElse(OneTask)
+    }
+  }
 }
