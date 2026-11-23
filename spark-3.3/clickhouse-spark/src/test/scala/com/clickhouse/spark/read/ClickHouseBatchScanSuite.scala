@@ -50,7 +50,7 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
 
   test("a read that falls back to one task warns about read performance, saying why") {
     // without convertLocal, primaryIndexSplit has no index across the shards of a Distributed table
-    val scan = new ClickHouseBatchScan(scanJob(), UserAnalyticsFactory.createCapture())
+    val scan = batchScan(scanJob())
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
     assert(partitions.toSeq.map(_.filterExpr) === Seq("1=1"))
     assert(warnings === Seq(
@@ -60,7 +60,7 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
 
   test("a Distributed table with more shards than tasks is read in one task per shard, not warned about") {
     // a shard left with one task is not planned, so no I/O
-    val scan = new ClickHouseBatchScan(scanJob(shards = 4, maxParallelism = 2), UserAnalyticsFactory.createCapture())
+    val scan = batchScan(scanJob(shards = 4, maxParallelism = 2))
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
     assert(partitions.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(4)(("local", "1=1")))
     assert(partitions.toSeq.map(_.candidateNodes.nodes.head.host) === (1 to 4).map(n => s"10.0.0.$n"))
@@ -73,8 +73,8 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
       scanJob().copy(pushedGroupBy = Some(Nil)),
       scanJob(maxParallelism = 1)
     ).foreach { job =>
-      val scan = new ClickHouseBatchScan(job, UserAnalyticsFactory.createCapture())
-      val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
+      val (partitions, warnings) =
+        captureWarnings(classOf[ClickHouseBatchScan].getName)(batchScan(job).inputPartitions)
       assert(partitions.length === 1 && warnings.isEmpty)
     }
   }
@@ -181,6 +181,9 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
     lifetime_bytes = None
   )
 
+  private def batchScan(job: ScanJobDescription): ClickHouseBatchScan =
+    new ClickHouseBatchScan(job, UserAnalyticsFactory.createCapture(), tableColumns = Map.empty, defaultParallelism = 2)
+
   // a Distributed table scan without convertDistributedToLocal plans its one task without any I/O; given `shards`,
   // it is read by shard with convertDistributedToLocal
   private def scanJob(
@@ -203,7 +206,6 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
         local_db = "db",
         local_table = "local"
       ),
-      tableColumns = Map.empty,
       cluster = if (shards == 0) None
       else Some(ClusterSpec(
         "single",
@@ -211,8 +213,7 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
       )),
       localTableSpec = if (shards == 0) None else Some(tableSpec().copy(name = "local", engine = "MergeTree")),
       localTableEngineSpec = None,
-      readOptions = new ReadOptions(readOptions),
-      defaultParallelism = 2
+      readOptions = new ReadOptions(readOptions)
     )
   }
 }

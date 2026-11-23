@@ -40,7 +40,9 @@ class ClickHouseScanBuilder(
   scanJob: ScanJobDescription,
   physicalSchema: StructType,
   metadataSchema: StructType,
-  partitionTransforms: Array[Transform]
+  partitionTransforms: Array[Transform],
+  tableColumns: Map[String, String], // every column with its ClickHouse type
+  defaultParallelism: Int // Spark's, when the read is planned
 ) extends ScanBuilder
     with SupportsPushDownTopN
     with SupportsPushDownLimit
@@ -193,14 +195,21 @@ class ClickHouseScanBuilder(
         orderByClause = _orderByClause,
         limit = _limit
       ),
-      UserAnalyticsFactory.create()
+      UserAnalyticsFactory.create(),
+      tableColumns,
+      defaultParallelism
     )
   }
 
 }
 
-class ClickHouseBatchScan(scanJob: ScanJobDescription, @transient private val userAnalytics: UserAnalytics)
-    extends Scan with Batch
+class ClickHouseBatchScan(
+  scanJob: ScanJobDescription,
+  @transient private val userAnalytics: UserAnalytics,
+  // what only planning the split needs stays on the driver
+  @transient private val tableColumns: Map[String, String],
+  @transient private val defaultParallelism: Int
+) extends Scan with Batch
     with SupportsReportPartitioning
     with SupportsRuntimeFiltering
     with PartitionReaderFactory
@@ -210,7 +219,7 @@ class ClickHouseBatchScan(scanJob: ScanJobDescription, @transient private val us
   private var runtimeFilters: Array[Filter] = Array.empty
 
   // the scan doubles as the reader factory shipped to every task; the split stays on the driver
-  @transient lazy val taskSplit: TaskSplit = new TaskSplitPlanner(scanJob).plan()
+  @transient lazy val taskSplit: TaskSplit = new TaskSplitPlanner(scanJob, tableColumns, defaultParallelism).plan()
 
   // the one place a split becomes tasks: each names its table, its filter and the nodes to read from
   @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {

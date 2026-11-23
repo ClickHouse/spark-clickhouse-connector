@@ -187,16 +187,21 @@ case class ClickHouseTable(
       tz = tz,
       tableSpec = spec,
       tableEngineSpec = engineSpec,
-      tableColumns = clickHouseColumns.toMap,
       cluster = cluster,
       localTableSpec = localTableSpec,
       localTableEngineSpec = localTableEngineSpec,
-      readOptions = readOptions,
-      defaultParallelism = SparkSession.active.sparkContext.defaultParallelism
+      readOptions = readOptions
     )
     // TODO schema of partitions
     val partTransforms = Array[Transform]()
-    new ClickHouseScanBuilder(scanJob, schema, metadataSchema, partTransforms)
+    new ClickHouseScanBuilder(
+      scanJob,
+      schema,
+      metadataSchema,
+      partTransforms,
+      tableColumns = clickHouseColumns.toMap,
+      defaultParallelism = SparkSession.active.sparkContext.defaultParallelism
+    )
   }
 
   /** The written data must not target placeholder [[ClickHouseUnsupportedType]] columns. */

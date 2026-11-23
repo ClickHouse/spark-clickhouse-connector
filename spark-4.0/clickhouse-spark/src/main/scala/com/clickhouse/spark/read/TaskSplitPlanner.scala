@@ -26,7 +26,11 @@ import com.clickhouse.spark.read.split.primaryindex.{
 import com.clickhouse.spark.spec.{DistributedEngineSpec, Nodes, TableSpec}
 
 /** Resolves the split of a read on the driver, querying ClickHouse for what its strategy needs. */
-private[read] class TaskSplitPlanner(scanJob: ScanJobDescription) extends ClickHouseHelper {
+private[read] class TaskSplitPlanner(
+  scanJob: ScanJobDescription,
+  tableColumns: Map[String, String], // every column with its ClickHouse type
+  defaultParallelism: Int // Spark's, when the read is planned
+) extends ClickHouseHelper {
 
   private val queryTimeoutMs: Long = scanJob.readOptions.clientQueryTimeout
 
@@ -64,13 +68,13 @@ private[read] class TaskSplitPlanner(scanJob: ScanJobDescription) extends ClickH
       tables = tables.length,
       maxParallelism = scanJob.readOptions.primaryIndexSplitMaxParallelism,
       targetRowsPerTask = scanJob.readOptions.primaryIndexSplitTargetRowsPerTask,
-      defaultParallelism = scanJob.defaultParallelism
+      defaultParallelism = defaultParallelism
     )
     tables.map { case SplitTable(table, nodes) =>
       val ranges =
         if (settings.maxParallelism.contains(1)) Left(LimitedToOneTask)
         else Utils.tryWithResource(NodeClient(nodes.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
-          PrimaryKeyRangePlanner.plan(table, scanJob.tableColumns, scanJob.filters, settings)
+          PrimaryKeyRangePlanner.plan(table, tableColumns, scanJob.filters, settings)
         }
       TableKeyRanges(table, nodes, ranges)
     }

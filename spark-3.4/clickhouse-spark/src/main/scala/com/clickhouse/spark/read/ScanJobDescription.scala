@@ -27,12 +27,10 @@ case class ScanJobDescription(
   tz: ZoneId,
   tableSpec: TableSpec,
   tableEngineSpec: TableEngineSpec,
-  tableColumns: Map[String, String], // every column with its ClickHouse type
   cluster: Option[ClusterSpec],
   localTableSpec: Option[TableSpec],
   localTableEngineSpec: Option[TableEngineSpec],
   readOptions: ReadOptions,
-  defaultParallelism: Int, // Spark's, when the read is planned
   functionRegistry: FunctionRegistry,
   // Below fields will be constructed in ScanBuilder.
   readSchema: StructType = new StructType,
