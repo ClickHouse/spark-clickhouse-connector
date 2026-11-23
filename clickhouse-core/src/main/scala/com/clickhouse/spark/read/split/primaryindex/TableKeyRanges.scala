@@ -16,11 +16,17 @@ package com.clickhouse.spark.read.split.primaryindex
 
 import com.clickhouse.spark.spec.{Nodes, TableSpec}
 
+/** Why a table is read in one task instead of key ranges. */
+sealed trait Unsplit
+
+/** The maximum parallelism leaves the table one task, so its index is not read. */
+case object LimitedToOneTask extends Unsplit
+
 /** Why a table can't be split by its primary key, with the failure when planning threw. */
-case class NotSplittable(reason: String, cause: Option[Throwable] = None)
+case class NotSplittable(reason: String, cause: Option[Throwable] = None) extends Unsplit
 
 /** The key ranges `table` is read in, one task each from one of `nodes`, or why it is read in one task. */
-case class TableKeyRanges(table: TableSpec, nodes: Nodes, ranges: Either[NotSplittable, Seq[PrimaryKeyRange]]) {
+case class TableKeyRanges(table: TableSpec, nodes: Nodes, ranges: Either[Unsplit, Seq[PrimaryKeyRange]]) {
 
   /** The filter of every task of the table: one per range, or `1=1` for the whole of it. */
   def filterExprs: Seq[String] = ranges.fold(_ => Seq("1=1"), _.map(_.filterExpr))

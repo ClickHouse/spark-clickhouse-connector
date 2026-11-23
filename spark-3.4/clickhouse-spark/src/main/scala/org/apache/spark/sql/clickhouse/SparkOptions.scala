@@ -15,6 +15,7 @@
 package org.apache.spark.sql.clickhouse
 
 import com.clickhouse.data.ClickHouseCompression
+import com.clickhouse.spark.read.TaskSplitStrategy
 import org.apache.spark.internal.config.ConfigEntry
 import org.apache.spark.sql.catalyst.SQLConfHelper
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
@@ -50,8 +51,8 @@ class ReadOptions(_options: JMap[String, String]) extends SparkOptions {
   def splitByPartitionId: Boolean =
     eval(READ_SPLIT_BY_PARTITION_ID.key, READ_SPLIT_BY_PARTITION_ID)
 
-  def taskSplitStrategy: String =
-    eval(READ_TASK_SPLIT_STRATEGY.key, READ_TASK_SPLIT_STRATEGY)
+  def taskSplitStrategy: TaskSplitStrategy =
+    TaskSplitStrategy.of(eval(READ_TASK_SPLIT_STRATEGY.key, READ_TASK_SPLIT_STRATEGY))
 
   def primaryIndexSplitMaxParallelism: Option[Int] =
     eval(READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key, READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM)

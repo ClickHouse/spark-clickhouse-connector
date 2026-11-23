@@ -15,7 +15,7 @@
 package com.clickhouse.spark.read
 
 import com.clickhouse.spark.read.split.partition.TablePartition
-import com.clickhouse.spark.read.split.primaryindex.{NotSplittable, TableKeyRanges}
+import com.clickhouse.spark.read.split.primaryindex.{LimitedToOneTask, NotSplittable, TableKeyRanges}
 import com.clickhouse.spark.spec.{DistributedEngineSpec, TableEngineSpec}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 
@@ -73,7 +73,7 @@ object TaskSplit {
    * for a Distributed table.
    */
   def resolve(
-    strategy: String,
+    strategy: TaskSplitStrategy,
     globalAggregatePushed: Boolean,
     primaryIndexSplitMaxParallelism: Option[Int],
     engine: TableEngineSpec,
@@ -83,18 +83,19 @@ object TaskSplit {
   ): TaskSplit = {
     val distributed = engine.isInstanceOf[DistributedEngineSpec]
     strategy match {
-      case TASK_SPLIT_STRATEGY_ONE_TASK => OneTask(Chosen)
+      case TaskSplitStrategy.OneTask => OneTask(Chosen)
       case _ if globalAggregatePushed => OneTask(GlobalAggregate)
-      case TASK_SPLIT_STRATEGY_PARTITION if distributed && !convertDistributedToLocal => OneTask(DistributedPartitions)
-      case TASK_SPLIT_STRATEGY_PARTITION =>
+      case TaskSplitStrategy.Partition if distributed && !convertDistributedToLocal => OneTask(DistributedPartitions)
+      case TaskSplitStrategy.Partition =>
         val listed = partitions
         if (listed.size <= 1) OneTask(SinglePartition) else PartitionSplit(listed)
-      case TASK_SPLIT_STRATEGY_PRIMARY_INDEX if primaryIndexSplitMaxParallelism.contains(1) =>
+      case TaskSplitStrategy.PrimaryIndex if primaryIndexSplitMaxParallelism.contains(1) =>
         OneTask(MaxParallelismOne)
-      case TASK_SPLIT_STRATEGY_PRIMARY_INDEX if distributed && !convertDistributedToLocal => OneTask(DistributedIndex)
-      case TASK_SPLIT_STRATEGY_PRIMARY_INDEX =>
+      case TaskSplitStrategy.PrimaryIndex if distributed && !convertDistributedToLocal => OneTask(DistributedIndex)
+      case TaskSplitStrategy.PrimaryIndex =>
         primaryKeyRanges match {
-          case Seq(TableKeyRanges(_, _, Left(why))) => OneTask(NoKeyRanges(why))
+          case Seq(TableKeyRanges(_, _, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why))
+          case Seq(TableKeyRanges(_, _, Left(LimitedToOneTask))) => OneTask(MaxParallelismOne)
           case tables => PrimaryIndexSplit(tables)
         }
     }
@@ -121,17 +122,18 @@ object TaskSplit {
       case PrimaryIndexSplit(tables) =>
         // only the shards of a Distributed table are unsplit here: a lone unsplit table is one task
         val unsplit = tables.flatMap(_.ranges.left.toOption)
-        val shardWarnings = unsplit.distinct.map { why =>
-          SplitLog.Warn(
-            s"Reading ${unsplit.count(_ == why)} of ${tables.length} shards of $table as one task each, $slow: " +
-              why.reason,
-            why.cause
-          )
+        val shardLogs = unsplit.distinct.map { why =>
+          val shards = s"Reading ${unsplit.count(_ == why)} of ${tables.length} shards of $table as one task each"
+          why match {
+            case LimitedToOneTask =>
+              SplitLog.Info(s"$shards: ${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} leaves one task per shard")
+            case NotSplittable(reason, cause) => SplitLog.Warn(s"$shards, $slow: $reason", cause)
+          }
         }
         val tasks = tables.map(_.filterExprs.length).sum
         val each = tables.flatMap(_.ranges.toOption).headOption
           .fold("shard")(ranges => s"range of (${ranges.head.key.mkString(", ")})")
-        shardWarnings :+ SplitLog.Info(s"Reading $table in $tasks tasks, one per $each")
+        shardLogs :+ SplitLog.Info(s"Reading $table in $tasks tasks, one per $each")
     }
   }
 }

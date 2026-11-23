@@ -17,10 +17,9 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.read.TaskSplit._
 import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.read.split.partition.TablePartition
-import com.clickhouse.spark.read.split.primaryindex.{NotSplittable, PrimaryKeyRange, TableKeyRanges}
+import com.clickhouse.spark.read.split.primaryindex.{LimitedToOneTask, NotSplittable, PrimaryKeyRange, TableKeyRanges}
 import com.clickhouse.spark.spec.{DistributedEngineSpec, MergeTreeEngineSpec, NodeSpec, PartitionSpec, TableEngineSpec}
 import com.clickhouse.spark.spec.TableSpecs.tableSpec
-import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 import org.scalatest.funsuite.AnyFunSuite
 
 class TaskSplitSuite extends AnyFunSuite {
@@ -37,11 +36,12 @@ class TaskSplitSuite extends AnyFunSuite {
   private val why = NotSplittable("the table has no primary key")
   private val split = TableKeyRanges(tableSpec(), NodeSpec("127.0.0.1"), Right(ranges))
   private val unsplit = TableKeyRanges(tableSpec(), NodeSpec("127.0.0.2"), Left(why))
+  private val limited = TableKeyRanges(tableSpec(), NodeSpec("127.0.0.3"), Left(LimitedToOneTask))
   private val twoPartitions = Seq("1", "2")
     .map(id => TablePartition(tableSpec(), NodeSpec("127.0.0.1"), PartitionSpec(id, id, 1, 1)))
 
   private def resolve(
-    strategy: String = TASK_SPLIT_STRATEGY_PRIMARY_INDEX,
+    strategy: TaskSplitStrategy = TaskSplitStrategy.PrimaryIndex,
     globalAggregatePushed: Boolean = false,
     primaryIndexSplitMaxParallelism: Option[Int] = None,
     engine: TableEngineSpec = mergeTree,
@@ -70,22 +70,24 @@ class TaskSplitSuite extends AnyFunSuite {
     assert(byShard(split, split) === PrimaryIndexSplit(Seq(split, split)))
     assert(byShard(split, unsplit) === PrimaryIndexSplit(Seq(split, unsplit)))
     assert(byShard(unsplit, unsplit) === PrimaryIndexSplit(Seq(unsplit, unsplit)))
-    // a lone shard that can't be split is read through the Distributed engine
+    assert(byShard(limited, limited) === PrimaryIndexSplit(Seq(limited, limited)))
+    // a lone shard that is not split is read through the Distributed engine
     assert(byShard(unsplit) === OneTask(NoKeyRanges(why)))
+    assert(byShard(limited) === OneTask(MaxParallelismOne))
   }
 
   test("partitionSplit splits by the listed partitions, or is one task when at most one is listed") {
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_PARTITION, partitions = twoPartitions)
+    assert(resolve(strategy = TaskSplitStrategy.Partition, partitions = twoPartitions)
       === PartitionSplit(twoPartitions))
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_PARTITION, partitions = twoPartitions.take(1))
+    assert(resolve(strategy = TaskSplitStrategy.Partition, partitions = twoPartitions.take(1))
       === OneTask(SinglePartition))
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_PARTITION, partitions = Nil) === OneTask(SinglePartition))
+    assert(resolve(strategy = TaskSplitStrategy.Partition, partitions = Nil) === OneTask(SinglePartition))
   }
 
   test("oneTask and a global aggregate neither list partitions nor plan the primary index") {
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_ONE_TASK) === OneTask(Chosen))
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_ONE_TASK, globalAggregatePushed = true) === OneTask(Chosen))
-    Seq(TASK_SPLIT_STRATEGY_PRIMARY_INDEX, TASK_SPLIT_STRATEGY_PARTITION).foreach { strategy =>
+    assert(resolve(strategy = TaskSplitStrategy.OneTask) === OneTask(Chosen))
+    assert(resolve(strategy = TaskSplitStrategy.OneTask, globalAggregatePushed = true) === OneTask(Chosen))
+    Seq(TaskSplitStrategy.PrimaryIndex, TaskSplitStrategy.Partition).foreach { strategy =>
       assert(resolve(strategy = strategy, globalAggregatePushed = true) === OneTask(GlobalAggregate))
       assert(resolve(strategy = strategy, globalAggregatePushed = true, engine = distributed, convertLocal = true)
         === OneTask(GlobalAggregate))
@@ -96,10 +98,10 @@ class TaskSplitSuite extends AnyFunSuite {
     val one = Some(1)
     assert(resolve(primaryIndexSplitMaxParallelism = one) === OneTask(MaxParallelismOne))
     assert(resolve(engine = distributed, primaryIndexSplitMaxParallelism = one) === OneTask(MaxParallelismOne))
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_ONE_TASK, primaryIndexSplitMaxParallelism = one) === OneTask(Chosen))
+    assert(resolve(strategy = TaskSplitStrategy.OneTask, primaryIndexSplitMaxParallelism = one) === OneTask(Chosen))
     assert(resolve(globalAggregatePushed = true, primaryIndexSplitMaxParallelism = one) === OneTask(GlobalAggregate))
     // partitionSplit does not look at it
-    assert(resolve(TASK_SPLIT_STRATEGY_PARTITION, primaryIndexSplitMaxParallelism = one, partitions = twoPartitions)
+    assert(resolve(TaskSplitStrategy.Partition, primaryIndexSplitMaxParallelism = one, partitions = twoPartitions)
       === PartitionSplit(twoPartitions))
     // more than 1, the rows read decide
     assert(resolve(primaryIndexSplitMaxParallelism = Some(4), primaryKeyRanges = Seq(split))
@@ -108,14 +110,14 @@ class TaskSplitSuite extends AnyFunSuite {
 
   test("a Distributed table is one task without convertLocal, which splits it by shard") {
     assert(resolve(engine = distributed) === OneTask(DistributedIndex))
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_PARTITION, engine = distributed) === OneTask(DistributedPartitions))
+    assert(resolve(strategy = TaskSplitStrategy.Partition, engine = distributed) === OneTask(DistributedPartitions))
     assert(resolve(
-      strategy = TASK_SPLIT_STRATEGY_PARTITION,
+      strategy = TaskSplitStrategy.Partition,
       engine = distributed,
       convertLocal = true,
       partitions = twoPartitions
     ) === PartitionSplit(twoPartitions))
-    assert(resolve(strategy = TASK_SPLIT_STRATEGY_ONE_TASK, engine = distributed, convertLocal = true)
+    assert(resolve(strategy = TaskSplitStrategy.OneTask, engine = distributed, convertLocal = true)
       === OneTask(Chosen))
   }
 }

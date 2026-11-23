@@ -59,16 +59,13 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
     ))
   }
 
-  test("a Distributed table with more shards than tasks is read in one task per shard, warned about once") {
+  test("a Distributed table with more shards than tasks is read in one task per shard, not warned about") {
     // a shard left with one task is not planned, so no I/O
     val scan = new ClickHouseBatchScan(scanJob(shards = 4, maxParallelism = 2), UserAnalyticsFactory.createCapture())
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
     assert(partitions.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(4)(("local", "1=1")))
     assert(partitions.toSeq.map(_.candidateNodes.nodes.head.host) === (1 to 4).map(n => s"10.0.0.$n"))
-    assert(warnings === Seq(
-      "Reading 4 of 4 shards of db.dist as one task each, which may impact read performance: " +
-        "spark.clickhouse.read.primaryIndexSplit.maxParallelism leaves one task per shard"
-    ))
+    assert(warnings.isEmpty)
   }
 
   test("a one task read that was asked for is not warned about") {

@@ -22,14 +22,17 @@ case class PrimaryIndexSplitSettings(atLeast: Int, targetRowsPerTask: Long, maxP
 
 object PrimaryIndexSplitSettings {
 
-  /** For one of `tables` sharing a read equally: its share of three tasks per core and of the maximum set. */
-  def apply(
+  // the least tasks of a read, per core of Spark's default parallelism
+  private val MinTasksPerCore = 3
+
+  /** For one of `tables` sharing a read equally: its share of the least tasks and of the maximum set. */
+  def perTable(
+    tables: Int,
     maxParallelism: Option[Int],
     targetRowsPerTask: Long,
-    defaultParallelism: Int,
-    tables: Int
+    defaultParallelism: Int
   ): PrimaryIndexSplitSettings = {
     def share(tasks: Int): Int = math.max(1, tasks / tables)
-    PrimaryIndexSplitSettings(share(3 * defaultParallelism), targetRowsPerTask, maxParallelism.map(share))
+    PrimaryIndexSplitSettings(share(MinTasksPerCore * defaultParallelism), targetRowsPerTask, maxParallelism.map(share))
   }
 }

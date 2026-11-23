@@ -19,7 +19,7 @@ import org.scalatest.funsuite.AnyFunSuite
 class PrimaryIndexSplitSettingsSuite extends AnyFunSuite {
 
   private def of(maxParallelism: Option[Int], tables: Int = 1): PrimaryIndexSplitSettings =
-    PrimaryIndexSplitSettings(maxParallelism, targetRowsPerTask = 1000, defaultParallelism = 2, tables = tables)
+    PrimaryIndexSplitSettings.perTable(tables, maxParallelism, targetRowsPerTask = 1000, defaultParallelism = 2)
 
   test("a table is sized by the target rows, three tasks per core at the least, the maximum set at the most") {
     assert(of(None) === PrimaryIndexSplitSettings(atLeast = 6, targetRowsPerTask = 1000, maxParallelism = None))

@@ -18,13 +18,12 @@ import com.clickhouse.spark.{ClickHouseHelper, Utils}
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primaryindex.{
-  NotSplittable,
+  LimitedToOneTask,
   PrimaryIndexSplitSettings,
   PrimaryKeyRangePlanner,
   TableKeyRanges
 }
 import com.clickhouse.spark.spec.{DistributedEngineSpec, Nodes, TableSpec}
-import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM
 
 /** Resolves the split of a read on the driver, querying ClickHouse for what its strategy needs. */
 private[read] class TaskSplitPlanner(scanJob: ScanJobDescription) extends ClickHouseHelper {
@@ -61,16 +60,15 @@ private[read] class TaskSplitPlanner(scanJob: ScanJobDescription) extends ClickH
   // the key ranges of every split table, planned on its first node; a shard left with one task is not planned
   private def planPrimaryKeyRanges(): Seq[TableKeyRanges] = {
     val tables = splitTables
-    val settings = PrimaryIndexSplitSettings(
+    val settings = PrimaryIndexSplitSettings.perTable(
+      tables = tables.length,
       maxParallelism = scanJob.readOptions.primaryIndexSplitMaxParallelism,
       targetRowsPerTask = scanJob.readOptions.primaryIndexSplitTargetRowsPerTask,
-      defaultParallelism = scanJob.defaultParallelism,
-      tables = tables.length
+      defaultParallelism = scanJob.defaultParallelism
     )
     tables.map { case SplitTable(table, nodes) =>
       val ranges =
-        if (settings.maxParallelism.contains(1))
-          Left(NotSplittable(s"${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} leaves one task per shard"))
+        if (settings.maxParallelism.contains(1)) Left(LimitedToOneTask)
         else Utils.tryWithResource(NodeClient(nodes.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
           PrimaryKeyRangePlanner.plan(table, scanJob.tableColumns, scanJob.filters, settings)
         }
