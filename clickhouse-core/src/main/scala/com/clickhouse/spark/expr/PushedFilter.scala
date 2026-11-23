@@ -27,7 +27,7 @@ sealed trait PushedFilter {
 object PushedFilter {
 
   /** A comparison operator, `sql` being how ClickHouse writes it. */
-  sealed abstract class Op(val sql: String)
+  sealed abstract class Op(val sql: String) extends Serializable
 
   object Op {
     case object Lt extends Op("<")

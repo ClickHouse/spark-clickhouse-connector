@@ -14,6 +14,8 @@
 
 package com.clickhouse.spark.expr
 
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream, ObjectInputStream, ObjectOutputStream}
+
 import org.scalatest.funsuite.AnyFunSuite
 
 class PushedFilterSuite extends AnyFunSuite {
@@ -33,5 +35,26 @@ class PushedFilterSuite extends AnyFunSuite {
     assert(PushedFilter.Compare("ts", PushedFilter.Op.Lt, "1").columns === Set("ts"))
     assert(PushedFilter.In("m", Seq("1")).columns === Set("m"))
     assert(PushedFilter.Other("(`a` = `b`)", Set("a", "b")).columns === Set("a", "b"))
+  }
+
+  test("a comparison survives Java serialization") {
+    val ops = Seq(
+      PushedFilter.Op.Lt,
+      PushedFilter.Op.LtEq,
+      PushedFilter.Op.Eq,
+      PushedFilter.Op.GtEq,
+      PushedFilter.Op.Gt
+    )
+    ops.foreach { op =>
+      val filter: PushedFilter = PushedFilter.Compare("ts", op, "1")
+      val bytes = new ByteArrayOutputStream()
+      val out = new ObjectOutputStream(bytes)
+      out.writeObject(filter)
+      out.close()
+      val in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray))
+      val copy = in.readObject().asInstanceOf[PushedFilter.Compare]
+      assert(copy === filter)
+      assert(copy.op eq op)
+    }
   }
 }
