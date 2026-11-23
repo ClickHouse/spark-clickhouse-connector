@@ -16,7 +16,14 @@ package com.clickhouse.spark.read.split.primaryindex
 
 /** `f(column, constants...)`: applies `f` to a literal of `column`, cast to the column's type. */
 private[primaryindex] case class Monotonic(column: String, columnType: String, before: String, after: String) {
-  def apply(literal: String): String = s"${before}CAST($literal AS $columnType)$after"
+  def apply(literal: String): String = s"${before}CAST(${castable(literal)} AS $columnType)$after"
+
+  // a DateTime does not parse the fractional seconds a timestamp literal may carry
+  private def castable(literal: String): String = literal match {
+    case Monotonic.FractionalTimestamp(seconds) if KeyType.of(columnType).contains(KeyType.DateTimeKey(None)) =>
+      s"'$seconds'"
+    case _ => literal
+  }
 }
 
 private[primaryindex] object Monotonic {
@@ -88,6 +95,8 @@ private[primaryindex] object Monotonic {
     "subtractMinutes",
     "subtractSeconds"
   )
+
+  private val FractionalTimestamp = "'(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\.\\d+'".r
 
   private val Call = "(\\w+)\\((.*)\\)".r
 

@@ -192,6 +192,16 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     assert(hourOfTs("'2024-01-05 00:00:00'") === "toStartOfHour(CAST('2024-01-05 00:00:00' AS DateTime))")
   }
 
+  test("a monotonic function of a DateTime column drops the fractional seconds of a literal") {
+    def hourOf(columnType: String): String =
+      Monotonic("ts", columnType, "toStartOfHour(", ")")("'2024-01-05 00:00:00.123456'")
+    // a DateTime does not parse them, and the comparison is relaxed to the function's value anyway
+    assert(hourOf("DateTime") === "toStartOfHour(CAST('2024-01-05 00:00:00' AS DateTime))")
+    assert(hourOf("DateTime('UTC')") === "toStartOfHour(CAST('2024-01-05 00:00:00' AS DateTime('UTC')))")
+    assert(hourOf("DateTime64(3)") === "toStartOfHour(CAST('2024-01-05 00:00:00.123456' AS DateTime64(3)))")
+    assert(hourOf("Date") === "toStartOfHour(CAST('2024-01-05 00:00:00.123456' AS Date))")
+  }
+
   test("cut points are read from the index granules the key filters keep") {
     val key = Seq(
       ColumnEntry("tenant", BytesKey),
