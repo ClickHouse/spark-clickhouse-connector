@@ -31,10 +31,13 @@ private[primaryindex] object KeyType {
   }
 
   // Date, Date32 and UUID round-trip through their string form
-  case object StringFormKey extends KeyType {
+  sealed abstract class StringFormKey extends KeyType {
     def read(column: String): String = s"toString($column)"
     def literal(value: String): String = SqlText.quote(value)
   }
+
+  case object DateKey extends StringFormKey
+  case object UuidKey extends StringFormKey
 
   // in UTC, so a cut does not depend on the server's or the column's time zone
   case class DateTimeKey(precision: Option[Int]) extends KeyType {
@@ -61,11 +64,18 @@ private[primaryindex] object KeyType {
   def of(clickHouseType: String): Option[KeyType] = clickHouseType match {
     case LowCardinalityType(inner) => of(inner)
     case IntegerType() => Some(IntegerKey)
-    case "Date" | "Date32" | "UUID" => Some(StringFormKey)
+    case "Date" | "Date32" => Some(DateKey)
+    case "UUID" => Some(UuidKey)
     case DateTime64Type(precision) => Some(DateTimeKey(Some(precision.toInt)))
     case DateTimeType() => Some(DateTimeKey(None))
     case "String" | FixedStringType() => Some(BytesKey)
     case _ => None
+  }
+
+  /** Whether the type is a date, a time or an integer: what a monotonic time function is monotonic over. */
+  def isTimeOrInteger(clickHouseType: String): Boolean = of(clickHouseType).exists {
+    case IntegerKey | DateKey | _: DateTimeKey => true
+    case UuidKey | BytesKey => false
   }
 
   // a string literal of hex-encoded bytes, escaping all but printable ASCII

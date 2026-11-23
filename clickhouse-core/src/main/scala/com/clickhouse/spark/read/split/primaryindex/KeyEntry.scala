@@ -161,10 +161,6 @@ private[primaryindex] object Monotonic {
     "subtractSeconds"
   )
 
-  // the column types the functions above are monotonic over; on a String they follow string order instead
-  private val TimeOrInteger =
-    "(?:LowCardinality\\()?(?:Date|Date32|DateTime(?:64)?(?:\\(.*\\))?|U?Int(?:8|16|32|64))\\)?".r
-
   private val Call = "(\\w+)\\((.*)\\)".r
 
   /**
@@ -176,7 +172,8 @@ private[primaryindex] object Monotonic {
       case Call(function, argList) if MonotonicTimeFunctions.contains(function) =>
         SqlText.splitArgs(argList).flatMap { args =>
           args.indices.filter(i => tableColumns.contains(SqlText.unquote(args(i)))) match {
-            case Seq(i) if TimeOrInteger.pattern.matcher(tableColumns(SqlText.unquote(args(i)))).matches =>
+            // on a String the functions follow string order instead
+            case Seq(i) if KeyType.isTimeOrInteger(tableColumns(SqlText.unquote(args(i)))) =>
               val column = SqlText.unquote(args(i))
               val before = s"$function(" + args.take(i).map(_ + ", ").mkString
               val after = args.drop(i + 1).map(", " + _).mkString + ")"

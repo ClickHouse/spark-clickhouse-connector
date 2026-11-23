@@ -47,7 +47,8 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     Seq("Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64").foreach { t =>
       assert(KeyType.of(t) === Some(IntegerKey), t)
     }
-    Seq("Date", "Date32", "UUID").foreach(t => assert(KeyType.of(t) === Some(StringFormKey), t))
+    Seq("Date", "Date32").foreach(t => assert(KeyType.of(t) === Some(DateKey), t))
+    assert(KeyType.of("UUID") === Some(UuidKey))
     assert(KeyType.of("DateTime") === Some(DateTimeKey(None)))
     assert(KeyType.of("DateTime('Asia/Kolkata')") === Some(DateTimeKey(None)))
     assert(KeyType.of("DateTime64(3)") === Some(DateTimeKey(Some(3))))
@@ -78,8 +79,8 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     assert(IntegerKey.literal("-42") === "-42")
     assert(IntegerKey.literal("18446744073709551615") === "18446744073709551615")
     intercept[IllegalArgumentException](IntegerKey.literal("1 OR 1=1"))
-    assert(StringFormKey.literal("2024-01-01") === "'2024-01-01'")
-    assert(StringFormKey.literal("61f0c404-5cb3-11e7-907b-a6006ad3dba0") === "'61f0c404-5cb3-11e7-907b-a6006ad3dba0'")
+    assert(DateKey.literal("2024-01-01") === "'2024-01-01'")
+    assert(UuidKey.literal("61f0c404-5cb3-11e7-907b-a6006ad3dba0") === "'61f0c404-5cb3-11e7-907b-a6006ad3dba0'")
     assert(DateTimeKey(None).literal("2024-01-01 10:00:00") === "toDateTime('2024-01-01 10:00:00', 'UTC')")
     assert(DateTimeKey(Some(3)).literal("2024-01-01 10:00:00.123") ===
       "toDateTime64('2024-01-01 10:00:00.123', 3, 'UTC')")
@@ -158,6 +159,12 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     // a String-typed function result follows string order, so a filter on its column can't place the cuts
     assert(splittableKeyPrefix(index ++ Seq("toString(ts)" -> "String"), Seq("toString(ts)"), columns) ===
       Seq(OpaqueEntry("toString(ts)", "(toString(ts))", BytesKey)))
+  }
+
+  test("a monotonic time function is monotonic over a date, time or integer column") {
+    Seq("Date", "Date32", "DateTime", "DateTime64(3, 'UTC')", "UInt32", "LowCardinality(Int64)")
+      .foreach(t => assert(KeyType.isTimeOrInteger(t), t))
+    Seq("String", "UUID", "Nullable(DateTime)", "Float64").foreach(t => assert(!KeyType.isTimeOrInteger(t), t))
   }
 
   test("a monotonic time function of one column is recognised with its constant arguments") {
