@@ -17,7 +17,7 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.read.format.{ClickHouseBinaryReader, ClickHouseJsonReader}
-import com.clickhouse.spark.spec.{DistributedEngineSpec, NoPartitionSpec, TableEngineSpec}
+import com.clickhouse.spark.read.TaskSplit._
 import com.clickhouse.spark.{BlocksReadMetric, BytesReadMetric, ClickHouseHelper, Logging, SQLHelper, Utils}
 import org.apache.spark.sql.catalyst.{InternalRow, SQLConfHelper}
 import org.apache.spark.sql.clickhouse.{ClickHouseUnsupportedType, ExprUtils}
@@ -27,8 +27,8 @@ import org.apache.spark.sql.connector.expressions.aggregate.{Aggregation, Count,
 import org.apache.spark.sql.connector.metric.CustomMetric
 import org.apache.spark.sql.connector.read._
 import org.apache.spark.sql.connector.read.partitioning.{Partitioning, UnknownPartitioning}
-import org.apache.spark.sql.sources.{AlwaysTrue, Filter}
-import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
+import org.apache.spark.sql.sources.Filter
+import org.apache.spark.sql.types.StructType
 import com.clickhouse.spark._
 import com.clickhouse.spark.telemetry.{UserAnalytics, UserAnalyticsEvents, UserAnalyticsFactory}
 import com.clickhouse.spark.expr.ExprRender
@@ -40,7 +40,9 @@ class ClickHouseScanBuilder(
   scanJob: ScanJobDescription,
   physicalSchema: StructType,
   metadataSchema: StructType,
-  partitionTransforms: Array[Transform]
+  partitionTransforms: Array[Transform],
+  tableColumns: Map[String, String], // every column with its ClickHouse type
+  defaultParallelism: Int // Spark's, when the read is planned
 ) extends ScanBuilder
     with SupportsPushDownTopN
     with SupportsPushDownLimit
@@ -96,9 +98,7 @@ class ClickHouseScanBuilder(
     unSupported
   }
 
-  private var _pushedGroupByCols: Option[Array[String]] = None
-  // GROUP BY, or HAVING count() > 0 for an aggregation without one; see pushAggregation
-  private var _groupByClause: Option[String] = None
+  private var _pushedGroupBy: Option[Seq[String]] = None
 
   /** Array, Map and Tuple columns, whose MIN/MAX cannot be made NULL on every server; see compileAggregate. */
   private def containerColumns: Set[String] = physicalSchema.collect {
@@ -159,8 +159,7 @@ class ClickHouseScanBuilder(
           .map { case (structField, colExpr) => structField.copy(name = colExpr) }
         StructType(fields)
       }
-      _pushedGroupByCols = Some(compiledGroupByCols)
-      _groupByClause = Some(groupByClause)
+      _pushedGroupBy = Some(compiledGroupByCols.toList)
       true
     } catch {
       case NonFatal(e) =>
@@ -191,18 +190,26 @@ class ClickHouseScanBuilder(
     new ClickHouseBatchScan(
       scanJob.copy(
         readSchema = _readSchema,
-        filtersExpr = compileFilters(AlwaysTrue :: pushedFilters.toList),
-        groupByClause = _groupByClause,
+        filters = compilePushedFilters(pushedFilters.toSeq),
+        pushedGroupBy = _pushedGroupBy,
         orderByClause = _orderByClause,
         limit = _limit
       ),
-      UserAnalyticsFactory.create()
+      UserAnalyticsFactory.create(),
+      tableColumns,
+      defaultParallelism
     )
   }
+
 }
 
-class ClickHouseBatchScan(scanJob: ScanJobDescription, @transient private val userAnalytics: UserAnalytics)
-    extends Scan with Batch
+class ClickHouseBatchScan(
+  scanJob: ScanJobDescription,
+  @transient private val userAnalytics: UserAnalytics,
+  // what only planning the split needs stays on the driver
+  @transient private val tableColumns: Map[String, String],
+  @transient private val defaultParallelism: Int
+) extends Scan with Batch
     with SupportsReportPartitioning
     with SupportsRuntimeFiltering
     with PartitionReaderFactory
@@ -211,53 +218,30 @@ class ClickHouseBatchScan(scanJob: ScanJobDescription, @transient private val us
 
   private var runtimeFilters: Array[Filter] = Array.empty
 
-  val database: String = scanJob.database
-  val table: String = scanJob.table
+  // the scan doubles as the reader factory shipped to every task; the split stays on the driver
+  @transient lazy val taskSplit: TaskSplit = new TaskSplitPlanner(scanJob, tableColumns, defaultParallelism).plan()
 
-  private val queryTimeoutMs: Long = scanJob.readOptions.clientQueryTimeout
-
-  lazy val inputPartitions: Array[ClickHouseInputPartition] = {
-    val partitions = scanJob.tableEngineSpec match {
-      case DistributedEngineSpec(_, _, local_db, local_table, _, _) if scanJob.readOptions.convertDistributedToLocal =>
-        scanJob.cluster.get.shards.flatMap { shardSpec =>
-          Utils.tryWithResource(NodeClient(shardSpec.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
-            // per-shard _partition_id ranges, see ClickHouseInputPartition.plan
-            ClickHouseInputPartition.plan(
-              scanJob.localTableSpec.get,
-              queryPartitionSpec(local_db, local_table),
-              scanJob.readOptions.splitByPartitionId,
-              shardSpec // TODO pickup preferred
-            )
-          }
-        }
-      case _: DistributedEngineSpec if scanJob.readOptions.useClusterNodesForDistributed =>
-        throw CHClientException(
-          s"${READ_DISTRIBUTED_USE_CLUSTER_NODES.key} is not supported yet."
-        )
-      case _: DistributedEngineSpec =>
-        // we can not collect all partitions from single node, thus should treat table as no partitioned table
-        Array(ClickHouseInputPartition(
-          scanJob.tableSpec,
-          NoPartitionSpec,
-          scanJob.readOptions.splitByPartitionId,
-          scanJob.node,
-          partitionIdRange = None
-        ))
-      case _: TableEngineSpec =>
-        Utils.tryWithResource(NodeClient(scanJob.node, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
-          ClickHouseInputPartition.plan(
-            scanJob.tableSpec,
-            queryPartitionSpec(database, table),
-            scanJob.readOptions.splitByPartitionId,
-            scanJob.node // TODO pickup preferred
-          )
-        }.toArray
+  // the one place a split becomes tasks: each names its table, its filter and the nodes to read from
+  @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {
+    logSplit(taskSplit)
+    val tasks = taskSplit match {
+      case OneTask(_) => Seq(ClickHouseInputPartition(scanJob.tableSpec, None, scanJob.node))
+      case PartitionSplit(partitions) =>
+        val byId = scanJob.readOptions.splitByPartitionId
+        // TODO pickup preferred
+        partitions.map(p => ClickHouseInputPartition(p.table, p.filterExpr(byId), p.nodes))
+      case PrimaryIndexSplit(tables) =>
+        tables.flatMap(t => t.filterExprs.map(ClickHouseInputPartition(t.table, _, t.nodes)))
     }
-    if (partitions.length == 1) {
-      log.warn(s"Reading $database.$table as a single partition, which may impact read performance")
-    }
-    partitions
+    tasks.toArray
   }
+
+  private def logSplit(split: TaskSplit): Unit =
+    TaskSplit.describe(split, s"${scanJob.tableSpec.database}.${scanJob.tableSpec.name}").foreach {
+      case SplitLog.Info(message) => log.info(message)
+      case SplitLog.Warn(message, Some(cause)) => log.warn(message, cause)
+      case SplitLog.Warn(message, None) => log.warn(message)
+    }
 
   override def toBatch: Batch = this
 
@@ -281,10 +265,7 @@ class ClickHouseBatchScan(scanJob: ScanJobDescription, @transient private val us
   override def createReader(_partition: InputPartition): PartitionReader[InternalRow] = {
     val format = scanJob.readOptions.format
     val partition = _partition.asInstanceOf[ClickHouseInputPartition]
-    val finalScanJob = scanJob.copy(filtersExpr =
-      scanJob.filtersExpr + " AND "
-        + compileFilters(AlwaysTrue :: runtimeFilters.toList)
-    )
+    val finalScanJob = scanJob.copy(filters = scanJob.filters ++ compilePushedFilters(runtimeFilters.toSeq))
     format match {
       case "json" => new ClickHouseJsonReader(finalScanJob, partition)
       case "binary" => new ClickHouseBinaryReader(finalScanJob, partition)
