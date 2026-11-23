@@ -182,6 +182,8 @@ abstract class UserAnalyticsEventsSuite extends SparkClickHouseSingleTest {
       assert(writeEvent.format === spark.conf.get("spark.clickhouse.write.format"))
       assert(readEvent.convertLocal.toString === spark.conf.get("spark.clickhouse.read.distributed.convertLocal"))
       assert(writeEvent.convertLocal.toString === spark.conf.get("spark.clickhouse.write.distributed.convertLocal"))
+      assert(readEvent.readSplitStrategy === Some(spark.conf.get("spark.clickhouse.read.taskSplitStrategy")))
+      assert(writeEvent.readSplitStrategy === None)
     }
   }
 

@@ -39,6 +39,7 @@ class HttpGetUserAnalyticsSuite extends AnyFunSuite {
       format = "json",
       engine = "MergeTree",
       convertLocal = convertLocal,
+      readSplitStrategy = Some("primaryIndexSplit"),
       serverVersion = Some("25.3.14.14"),
       streaming = streaming
     )
@@ -69,6 +70,7 @@ class HttpGetUserAnalyticsSuite extends AnyFunSuite {
     assert(params("wire_format") === "json")
     assert(params("table_engine") === "MergeTree")
     assert(params("convert_local") === "true")
+    assert(params("read_split_strategy") === "primaryIndexSplit")
     assert(params("run_type") === "test") // the suite itself runs under a test framework
     assert(params("execution_mode") === "streaming")
     assert(params("workflow_hash") === UserAnalyticsEvent.sha256Hex16("nightly_sales_load"))
@@ -86,6 +88,7 @@ class HttpGetUserAnalyticsSuite extends AnyFunSuite {
         "wire_format",
         "table_engine",
         "convert_local",
+        "read_split_strategy",
         "run_type",
         "execution_mode",
         "managed_platform",
@@ -95,12 +98,13 @@ class HttpGetUserAnalyticsSuite extends AnyFunSuite {
     )
 
     // unresolved params fall back to `unknown` rather than dropping out of the query string
-    val minimal = sampleEvent().copy(appNameHash = None, tableId = None, serverVersion = None)
+    val minimal = sampleEvent().copy(appNameHash = None, tableId = None, serverVersion = None, readSplitStrategy = None)
     val minimalParams = HttpGetUserAnalytics.buildUrl(minimal, "https://example.com/x")
       .split('?')(1).split('&').map(_.split("=", 2)).map(kv => kv(0) -> kv(1)).toMap
     assert(minimalParams("workflow_hash") === "unknown")
     assert(minimalParams("table_id") === "unknown")
     assert(minimalParams("server_version") === "unknown")
+    assert(minimalParams("read_split_strategy") === "unknown")
     assert(minimalParams("execution_mode") === "unknown")
     assert(minimalParams("managed_platform") === "unknown") // no managed platform on the suite's stack
   }
