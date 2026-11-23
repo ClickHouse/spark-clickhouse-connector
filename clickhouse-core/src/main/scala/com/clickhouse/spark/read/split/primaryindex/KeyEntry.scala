@@ -38,8 +38,8 @@ private[primaryindex] case class ColumnEntry(name: String, keyType: KeyType) ext
   def sql: String = Utils.wrapBackQuote(name)
 
   def indexCondition(filter: PushedFilter): Option[String] = filter match {
-    case PushedFilter.Compare(`name`, op, value) => Some(s"$identifier $op $value")
-    case PushedFilter.In(`name`, values) => Some(s"$identifier IN (${values.mkString(",")})")
+    // the index column is named as the table column, so the filter applies as it is
+    case PushedFilter.Compare(`name`, _, _) | PushedFilter.In(`name`, _) => Some(filter.sql)
     case _ => None
   }
 }
@@ -49,16 +49,16 @@ private[primaryindex] case class MonotonicEntry(name: String, sql: String, keyTy
     extends KeyEntry {
 
   def indexCondition(filter: PushedFilter): Option[String] = filter match {
-    case PushedFilter.Compare(function.column, op, value) => Some(s"$identifier ${relaxed(op)} ${function(value)}")
+    case PushedFilter.Compare(function.column, op, value) => Some(s"$identifier ${relaxed(op).sql} ${function(value)}")
     case PushedFilter.In(function.column, values) =>
       Some(s"$identifier IN (${values.map(function.apply).mkString(", ")})")
     case _ => None
   }
 
   // a monotonic function repeats values, so `ts < X` only implies `f(ts) <= f(X)`
-  private def relaxed(op: String): String = op match {
-    case "<" => "<="
-    case ">" => ">="
+  private def relaxed(op: PushedFilter.Op): PushedFilter.Op = op match {
+    case PushedFilter.Op.Lt => PushedFilter.Op.LtEq
+    case PushedFilter.Op.Gt => PushedFilter.Op.GtEq
     case other => other
   }
 }

@@ -19,14 +19,18 @@ import org.scalatest.funsuite.AnyFunSuite
 class PushedFilterSuite extends AnyFunSuite {
 
   test("a filter renders as the SQL it compiled to") {
-    assert(PushedFilter.Compare("ts", ">=", "'2024-01-05 00:00:00'").sql === "`ts` >= '2024-01-05 00:00:00'")
-    assert(PushedFilter.Compare("`a.b`", "=", "1").sql === "`a.b` = 1")
+    assert(PushedFilter.Compare(
+      "ts",
+      PushedFilter.Op.GtEq,
+      "'2024-01-05 00:00:00'"
+    ).sql === "`ts` >= '2024-01-05 00:00:00'")
+    assert(PushedFilter.Compare("`a.b`", PushedFilter.Op.Eq, "1").sql === "`a.b` = 1")
     assert(PushedFilter.In("m", Seq("1", "2")).sql === "`m` IN (1,2)")
     assert(PushedFilter.Other("(`m` IS NULL)", Set("m")).sql === "(`m` IS NULL)")
   }
 
   test("a filter names the columns it reads") {
-    assert(PushedFilter.Compare("ts", "<", "1").columns === Set("ts"))
+    assert(PushedFilter.Compare("ts", PushedFilter.Op.Lt, "1").columns === Set("ts"))
     assert(PushedFilter.In("m", Seq("1")).columns === Set("m"))
     assert(PushedFilter.Other("(`a` = `b`)", Set("a", "b")).columns === Set("a", "b"))
   }

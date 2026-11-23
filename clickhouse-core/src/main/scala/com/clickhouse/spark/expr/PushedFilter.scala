@@ -26,9 +26,20 @@ sealed trait PushedFilter {
 
 object PushedFilter {
 
-  /** `column op value`, `op` one of `<`, `<=`, `=`, `>=`, `>` and `value` a SQL literal. */
-  case class Compare(column: String, op: String, value: String) extends PushedFilter {
-    def sql: String = s"${Utils.wrapBackQuote(column)} $op $value"
+  /** A comparison operator, `sql` being how ClickHouse writes it. */
+  sealed abstract class Op(val sql: String)
+
+  object Op {
+    case object Lt extends Op("<")
+    case object LtEq extends Op("<=")
+    case object Eq extends Op("=")
+    case object GtEq extends Op(">=")
+    case object Gt extends Op(">")
+  }
+
+  /** `column op value`, `value` a SQL literal. */
+  case class Compare(column: String, op: Op, value: String) extends PushedFilter {
+    def sql: String = s"${Utils.wrapBackQuote(column)} ${op.sql} $value"
     def columns: Set[String] = Set(column)
   }
 

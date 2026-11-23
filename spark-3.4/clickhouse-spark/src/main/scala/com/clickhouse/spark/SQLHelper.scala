@@ -184,11 +184,11 @@ trait SQLHelper {
   def compilePushedFilters(filters: Seq[Filter])(implicit tz: ZoneId): Seq[PushedFilter] = {
     def literal(value: Any): String = String.valueOf(compileValue(value))
     filters.flatMap {
-      case EqualTo(attr, value) => Some(PushedFilter.Compare(attr, "=", literal(value)))
-      case LessThan(attr, value) => Some(PushedFilter.Compare(attr, "<", literal(value)))
-      case LessThanOrEqual(attr, value) => Some(PushedFilter.Compare(attr, "<=", literal(value)))
-      case GreaterThan(attr, value) => Some(PushedFilter.Compare(attr, ">", literal(value)))
-      case GreaterThanOrEqual(attr, value) => Some(PushedFilter.Compare(attr, ">=", literal(value)))
+      case EqualTo(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.Eq, literal(value)))
+      case LessThan(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.Lt, literal(value)))
+      case LessThanOrEqual(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.LtEq, literal(value)))
+      case GreaterThan(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.Gt, literal(value)))
+      case GreaterThanOrEqual(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.GtEq, literal(value)))
       case In(attr, values) if values.nonEmpty => Some(PushedFilter.In(attr, values.toSeq.map(literal)))
       case f => compileFilter(f).map(PushedFilter.Other(_, f.references.toSet))
     }

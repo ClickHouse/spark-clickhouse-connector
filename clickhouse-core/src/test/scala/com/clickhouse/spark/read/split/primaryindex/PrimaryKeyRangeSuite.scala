@@ -191,10 +191,10 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       ColumnEntry("ts", DateTimeKey(None))
     )
     val filters = Seq(
-      PushedFilter.Compare("tenant", "=", "'a'"),
-      PushedFilter.Compare("ts", ">=", "'2024-02-01 00:00:00'"),
+      PushedFilter.Compare("tenant", PushedFilter.Op.Eq, "'a'"),
+      PushedFilter.Compare("ts", PushedFilter.Op.GtEq, "'2024-02-01 00:00:00'"),
       PushedFilter.Other("(`tenant` = 'b') OR (`ts` < '2024-01-01 00:00:00')", Set("tenant", "ts")),
-      PushedFilter.Compare("value", ">", "1"),
+      PushedFilter.Compare("value", PushedFilter.Op.Gt, "1"),
       PushedFilter.Other("`tenant` = `value`", Set("tenant", "value"))
     )
     assert(cutsQuery(tableSpec, key, filters, settings) ===
@@ -223,10 +223,10 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       ColumnEntry("id", IntegerKey)
     )
     val filters = Seq(
-      PushedFilter.Compare("ts", ">=", "'2024-01-05 00:00:00'"),
-      PushedFilter.Compare("ts", "<", "'2024-01-06 00:00:00'"),
+      PushedFilter.Compare("ts", PushedFilter.Op.GtEq, "'2024-01-05 00:00:00'"),
+      PushedFilter.Compare("ts", PushedFilter.Op.Lt, "'2024-01-06 00:00:00'"),
       PushedFilter.In("ts", Seq("'2024-01-07 00:00:00'")),
-      PushedFilter.Compare("id", ">", "5"),
+      PushedFilter.Compare("id", PushedFilter.Op.Gt, "5"),
       PushedFilter.Other("`ts` IS NOT NULL", Set("ts"))
     )
     assert(cutsQuery(tableSpec, key, filters, settings) ===

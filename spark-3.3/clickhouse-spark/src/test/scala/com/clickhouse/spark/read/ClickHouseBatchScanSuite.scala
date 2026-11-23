@@ -81,7 +81,7 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
   }
 
   test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {
-    val filters = Seq(PushedFilter.Compare("id", ">", "1"), PushedFilter.Other("a OR b", Set("a", "b")))
+    val filters = Seq(PushedFilter.Compare("id", PushedFilter.Op.Gt, "1"), PushedFilter.Other("a OR b", Set("a", "b")))
     val filtered = scanJob().copy(filters = filters)
     assert(filtered.whereClause(Some("p = 1")) === "WHERE (p = 1) AND (`id` > 1) AND (a OR b)")
     assert(filtered.whereClause(None) === "WHERE (`id` > 1) AND (a OR b)")

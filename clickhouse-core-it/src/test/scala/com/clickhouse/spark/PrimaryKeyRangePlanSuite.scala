@@ -92,7 +92,11 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     ) { table =>
       val lastMonth = "`ts` >= '2024-03-01 00:00:00'"
       val ranges =
-        table.ranges(4, PushedFilter.Compare("ts", ">=", "'2024-03-01 00:00:00'"), PushedFilter.Compare("v", ">", "0"))
+        table.ranges(
+          4,
+          PushedFilter.Compare("ts", PushedFilter.Op.GtEq, "'2024-03-01 00:00:00'"),
+          PushedFilter.Compare("v", PushedFilter.Op.Gt, "0")
+        )
       assert(ranges.length === 4)
       table.assertCovers(ranges)
       val inLastMonth = table.count(lastMonth)
@@ -108,7 +112,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       mergeTree("(id UInt64, ts DateTime)", "ORDER BY (id, ts)"),
       s"SELECT number, toDateTime('2024-01-01 00:00:00') + number FROM numbers($rows)"
     ) { table =>
-      val ranges = table.ranges(4, PushedFilter.Compare("ts", ">=", "'2024-01-01 01:00:00'"))
+      val ranges = table.ranges(4, PushedFilter.Compare("ts", PushedFilter.Op.GtEq, "'2024-01-01 01:00:00'"))
       assert(ranges.length === 4)
       table.assertCovers(ranges)
     }
@@ -131,7 +135,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       mergeTree("(`event time` DateTime, id UInt64)", "ORDER BY (toStartOfHour(`event time`), id)"),
       s"SELECT toDateTime('2024-01-01 00:00:00') + number, number FROM numbers($rows)"
     ) { table =>
-      val ranges = table.ranges(4, PushedFilter.Compare("event time", ">=", "'2024-01-01 04:00:00'"))
+      val ranges = table.ranges(4, PushedFilter.Compare("event time", PushedFilter.Op.GtEq, "'2024-01-01 04:00:00'"))
       assert(ranges.length === 4)
       assert(ranges.forall(_.key == Seq("(toStartOfHour(`event time`))", "`id`")))
       table.assertCovers(ranges)
@@ -145,7 +149,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       s"SELECT toDateTime('2024-01-01 00:00:00') + number, number FROM numbers($rows)"
     ) { table =>
       val lastHours = "`ts` >= '2024-01-01 04:00:00'"
-      val ranges = table.ranges(4, PushedFilter.Compare("ts", ">=", "'2024-01-01 04:00:00'"))
+      val ranges = table.ranges(4, PushedFilter.Compare("ts", PushedFilter.Op.GtEq, "'2024-01-01 04:00:00'"))
       assert(ranges.length === 4)
       assert(ranges.forall(_.key == Seq("(toStartOfHour(ts))", "`id`")))
       table.assertCovers(ranges)
@@ -174,7 +178,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       table.assertCovers(ranges)
       ranges.foreach(range => assert(math.abs(table.count(where(range)) - target) <= 2 * granule, range))
       // the filter keeps half the rows
-      val upperHalf = PushedFilter.Compare("k", ">=", (rows / 2).toString)
+      val upperHalf = PushedFilter.Compare("k", PushedFilter.Op.GtEq, (rows / 2).toString)
       assert(table.ranges(settings, upperHalf).length === 5)
       assert(table.ranges(settings.copy(atLeast = 16)).length === 16)
       // the maximum caps the ten the rows give, and the least when that is more
