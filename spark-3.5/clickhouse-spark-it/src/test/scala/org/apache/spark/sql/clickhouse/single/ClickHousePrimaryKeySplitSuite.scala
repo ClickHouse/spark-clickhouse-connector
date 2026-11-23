@@ -46,8 +46,10 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
           val df = spark.table(s"$db.$tbl")
           val parts = inputPartitions(df)
           assert(parts.length === 4)
-          assert(parts.forall(_.filterExpr.startsWith("(`id` ")))
-          assert(parts.head.filterExpr.startsWith("(`id` <") && parts.last.filterExpr.startsWith("(`id` >="))
+          assert(parts.forall(_.filterExpr.exists(_.startsWith("(`id` "))))
+          assert(parts.head.filterExpr.exists(_.startsWith("(`id` <")) && parts.last.filterExpr.exists(
+            _.startsWith("(`id` >=")
+          ))
           rowsPerTask(df).foreach(n => assert(math.abs(n - rows / 4) <= granule))
         }
         checkAnswer(spark.table(s"$db.$tbl"), (0 until rows).map(id => Row(id.toLong, id / (rows / 3))))
@@ -90,7 +92,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         eventuallyOnCloud {
           val parts = inputPartitions(spark.table(s"$db.$tbl"))
           assert(parts.length === 4)
-          assert(parts.forall(_.filterExpr.contains("toStartOfHour(ts)")))
+          assert(parts.forall(_.filterExpr.exists(_.contains("toStartOfHour(ts)"))))
         }
         // the last 54 hours; without the filter placing the cuts, two of the four tasks would read nothing.
         // Spark parses and the connector formats the literal in the JVM's time zone, so ClickHouse gets it unchanged.
@@ -135,8 +137,8 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         eventuallyOnCloud {
           val parts = inputPartitions(df)
           assert(parts.length === 4)
-          assert(parts.forall(_.filterExpr.startsWith("(`tenant_id` ")))
-          assert(parts.forall(_.filterExpr.contains("(toStartOfHour(ts))")))
+          assert(parts.forall(_.filterExpr.exists(_.startsWith("(`tenant_id` "))))
+          assert(parts.forall(_.filterExpr.exists(_.contains("(toStartOfHour(ts))"))))
           // cut over all days, the tasks would read about 1980, 1620, 810 and 540 rows of the day
           val perTask = rowsPerTask(df)
           perTask.foreach(n => assert(math.abs(n - perTask.sum / 4) <= 3 * granule, perTask))
@@ -158,7 +160,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
     ) { (db, tbl) =>
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number / 2, intDiv(number, ${rows / 3}) FROM numbers($rows)")
       withPrimaryIndexSplit() {
-        assert(inputPartitions(spark.table(s"$db.$tbl")).map(_.filterExpr) === Seq("1=1"))
+        assert(inputPartitions(spark.table(s"$db.$tbl")).map(_.filterExpr) === Seq(None))
         checkAnswer(spark.table(s"$db.$tbl").select("m"), (0 until rows).map(id => Row(id / (rows / 3))))
       }
       withSQLConf(READ_TASK_SPLIT_STRATEGY.key -> TASK_SPLIT_STRATEGY_PARTITION) {
@@ -171,7 +173,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
     withIdTable() { (db, tbl) =>
       withSQLConf(READ_TASK_SPLIT_STRATEGY.key -> TASK_SPLIT_STRATEGY_ONE_TASK) {
         val df = spark.table(s"$db.$tbl")
-        assert(inputPartitions(df).map(_.filterExpr) === Seq("1=1"))
+        assert(inputPartitions(df).map(_.filterExpr) === Seq(None))
         checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
       }
     }
@@ -183,7 +185,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       eventuallyOnCloud {
         val parts = inputPartitions(spark.table(s"$db.$tbl"))
         assert(parts.length === 3)
-        assert(parts.forall(_.filterExpr.matches("_partition_id = '[^']+'")))
+        assert(parts.forall(_.filterExpr.exists(_.matches("_partition_id = '[^']+'"))))
       }
       checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
     }
@@ -201,7 +203,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         eventuallyOnCloud {
           val parts = inputPartitions(spark.table(s"$db.$tbl"))
           assert(parts.length === 9)
-          assert(parts.forall(_.filterExpr.matches("_partition_id = '[^']+'")))
+          assert(parts.forall(_.filterExpr.exists(_.matches("_partition_id = '[^']+'"))))
         }
         checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
       }
@@ -218,7 +220,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
             .table(s"$db.$tbl")
         )
         assert(parts.length === 5)
-        assert(parts.forall(_.filterExpr.startsWith("(`id` ")))
+        assert(parts.forall(_.filterExpr.exists(_.startsWith("(`id` "))))
       }
     }
   }
@@ -254,7 +256,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
             .table(s"$db.$tbl")
         )
         assert(parts.length > 1)
-        assert(parts.forall(_.filterExpr.startsWith("(`id` ")))
+        assert(parts.forall(_.filterExpr.exists(_.startsWith("(`id` "))))
       }
       val e = intercept[IllegalArgumentException] {
         inputPartitions(spark.read.option(READ_TASK_SPLIT_STRATEGY.key, "rangeSplit").table(s"$db.$tbl"))

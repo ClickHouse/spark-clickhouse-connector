@@ -225,7 +225,7 @@ class ClickHouseBatchScan(
   @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {
     logSplit(taskSplit)
     val tasks = taskSplit match {
-      case OneTask(_) => Seq(ClickHouseInputPartition(scanJob.tableSpec, "1=1", scanJob.node))
+      case OneTask(_) => Seq(ClickHouseInputPartition(scanJob.tableSpec, None, scanJob.node))
       case PartitionSplit(partitions) =>
         val byId = scanJob.readOptions.splitByPartitionId
         // TODO pickup preferred

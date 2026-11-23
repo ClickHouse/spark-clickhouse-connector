@@ -20,21 +20,21 @@ import org.scalatest.funsuite.AnyFunSuite
 
 class TablePartitionSuite extends AnyFunSuite {
 
-  private def filterExpr(partition: PartitionSpec, partitionKey: String, byId: Boolean): String =
+  private def filterExpr(partition: PartitionSpec, partitionKey: String, byId: Boolean): Option[String] =
     TablePartition(tableSpec(partitionKey = partitionKey), NodeSpec("127.0.0.1"), partition).filterExpr(byId)
 
   test("a partition is filtered by its partition id or by the value of the partition key") {
     val month = PartitionSpec("202401", "202401", 1, 1)
-    assert(filterExpr(month, "toYYYYMM(d)", byId = true) === "_partition_id = '202401'")
-    assert(filterExpr(month, "toYYYYMM(d)", byId = false) === "toYYYYMM(d) = 202401")
+    assert(filterExpr(month, "toYYYYMM(d)", byId = true) === Some("_partition_id = '202401'"))
+    assert(filterExpr(month, "toYYYYMM(d)", byId = false) === Some("toYYYYMM(d) = 202401"))
     val day = PartitionSpec("2024-01-01", "20240101", 1, 1)
-    assert(filterExpr(day, "d", byId = false) === "d = '2024-01-01'")
+    assert(filterExpr(day, "d", byId = false) === Some("d = '2024-01-01'"))
     val tuple = PartitionSpec("(1,'2024-01-01')", "1-20240101", 1, 1)
-    assert(filterExpr(tuple, "(m, d)", byId = false) === "(m, d) = (1,'2024-01-01')")
+    assert(filterExpr(tuple, "(m, d)", byId = false) === Some("(m, d) = (1,'2024-01-01')"))
   }
 
   test("no partition is the whole table") {
-    assert(filterExpr(NoPartitionSpec, "d", byId = true) === "1=1")
-    assert(filterExpr(NoPartitionSpec, "d", byId = false) === "1=1")
+    assert(filterExpr(NoPartitionSpec, "d", byId = true) === None)
+    assert(filterExpr(NoPartitionSpec, "d", byId = false) === None)
   }
 }

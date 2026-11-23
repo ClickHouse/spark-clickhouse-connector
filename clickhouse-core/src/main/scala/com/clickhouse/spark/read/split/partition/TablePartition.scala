@@ -19,11 +19,15 @@ import com.clickhouse.spark.spec.{NoPartitionSpec, Nodes, PartitionSpec, TableSp
 /** A ClickHouse partition of `table` read in one task, from one of `nodes`. */
 case class TablePartition(table: TableSpec, nodes: Nodes, partition: PartitionSpec) {
 
-  /** The rows of the partition as a WHERE conjunct: by the partition id, or by the value of the partition key. */
-  def filterExpr(byId: Boolean): String = partition match {
-    case NoPartitionSpec => "1=1"
-    case PartitionSpec(_, partitionId, _, _) if byId => s"_partition_id = '$partitionId'"
-    case PartitionSpec(partitionValue, _, _, _) => s"${table.partition_key} = ${compileValue(partitionValue)}"
+  /**
+   * The rows of the partition as a WHERE conjunct: by the partition id, or by the value of the partition key. None
+   * for the whole table.
+   */
+  def filterExpr(byId: Boolean): Option[String] = partition match {
+    case NoPartitionSpec => None
+    case PartitionSpec(_, partitionId, _, _) if byId => Some(s"_partition_id = '$partitionId'")
+    case PartitionSpec(partitionValue, _, _, _) =>
+      Some(s"${table.partition_key} = ${compileValue(partitionValue)}")
   }
 
   // TODO improve and test

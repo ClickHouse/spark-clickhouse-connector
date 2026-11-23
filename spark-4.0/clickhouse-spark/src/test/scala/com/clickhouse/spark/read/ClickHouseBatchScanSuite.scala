@@ -18,6 +18,7 @@ import com.clickhouse.spark.Log4j2CaptureHelper
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.func.StaticFunctionRegistry
 import com.clickhouse.spark.ClickHouseTable
+import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.TaskSplit.OneTaskReason.DistributedIndex
 import com.clickhouse.spark.spec.{
   ClusterSpec,
@@ -53,7 +54,7 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
     // without convertLocal, primaryIndexSplit has no index across the shards of a Distributed table
     val scan = batchScan(scanJob())
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
-    assert(partitions.toSeq.map(_.filterExpr) === Seq("1=1"))
+    assert(partitions.toSeq.map(_.filterExpr) === Seq(None))
     assert(warnings === Seq(
       "Reading db.dist as one task, which may impact read performance: " + DistributedIndex.message
     ))
@@ -63,7 +64,7 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
     // a shard left with one task is not planned, so no I/O
     val scan = batchScan(scanJob(shards = 4, maxParallelism = 2))
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
-    assert(partitions.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(4)(("local", "1=1")))
+    assert(partitions.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(4)(("local", None)))
     assert(partitions.toSeq.map(_.candidateNodes.nodes.head.host) === (1 to 4).map(n => s"10.0.0.$n"))
     assert(warnings.isEmpty)
   }
@@ -78,6 +79,15 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
         captureWarnings(classOf[ClickHouseBatchScan].getName)(batchScan(job).inputPartitions)
       assert(partitions.length === 1 && warnings.isEmpty)
     }
+  }
+
+  test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {
+    val filters = Seq(PushedFilter.Compare("id", ">", "1"), PushedFilter.Other("a OR b", Set("a", "b")))
+    val filtered = scanJob().copy(filters = filters)
+    assert(filtered.whereClause(Some("p = 1")) === "WHERE (p = 1) AND (`id` > 1) AND (a OR b)")
+    assert(filtered.whereClause(None) === "WHERE (`id` > 1) AND (a OR b)")
+    assert(scanJob().whereClause(Some("p = 1")) === "WHERE (p = 1)")
+    assert(scanJob().whereClause(None) === "")
   }
 
   test("table identity ignores volatile runtime statistics") {

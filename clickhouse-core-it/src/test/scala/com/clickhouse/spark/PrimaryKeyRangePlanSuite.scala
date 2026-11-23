@@ -65,7 +65,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
           assert(ranges.length === 8)
           assert(ranges.forall(_.key == Seq("`k`")))
           table.assertCovers(ranges)
-          ranges.foreach(range => assert(math.abs(table.count(range.filterExpr) - rows / 8) <= 2 * granule, range))
+          ranges.foreach(range => assert(math.abs(table.count(where(range)) - rows / 8) <= 2 * granule, range))
       }
     }
   }
@@ -81,7 +81,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       assert(ranges.forall(_.key == Seq("`tenant`", "`ts`", "`id`")))
       table.assertCovers(ranges)
       // three tenants, yet every range holds an eighth of the rows
-      ranges.foreach(range => assert(math.abs(table.count(range.filterExpr) - rows / 8) <= 2 * granule, range))
+      ranges.foreach(range => assert(math.abs(table.count(where(range)) - rows / 8) <= 2 * granule, range))
     }
   }
 
@@ -97,7 +97,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       table.assertCovers(ranges)
       val inLastMonth = table.count(lastMonth)
       ranges.foreach { range =>
-        assert(math.abs(table.count(s"(${range.filterExpr}) AND $lastMonth") - inLastMonth / 4) <= 2 * granule, range)
+        assert(math.abs(table.count(s"(${where(range)}) AND $lastMonth") - inLastMonth / 4) <= 2 * granule, range)
       }
     }
   }
@@ -151,7 +151,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       table.assertCovers(ranges)
       val kept = table.count(lastHours)
       ranges.foreach { range =>
-        assert(math.abs(table.count(s"(${range.filterExpr}) AND $lastHours") - kept / 4) <= 2 * granule, range)
+        assert(math.abs(table.count(s"(${where(range)}) AND $lastHours") - kept / 4) <= 2 * granule, range)
       }
     }
   }
@@ -161,7 +161,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       val ranges = table.ranges(8)
       assert(ranges.length === 3)
       table.assertCovers(ranges)
-      ranges.foreach(range => assert(table.count(range.filterExpr) === granule))
+      ranges.foreach(range => assert(table.count(where(range)) === granule))
     }
   }
 
@@ -172,7 +172,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       val ranges = table.ranges(settings)
       assert(ranges.length === 10)
       table.assertCovers(ranges)
-      ranges.foreach(range => assert(math.abs(table.count(range.filterExpr) - target) <= 2 * granule, range))
+      ranges.foreach(range => assert(math.abs(table.count(where(range)) - target) <= 2 * granule, range))
       // the filter keeps half the rows
       val upperHalf = PushedFilter.Compare("k", ">=", (rows / 2).toString)
       assert(table.ranges(settings, upperHalf).length === 5)
@@ -193,7 +193,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       table =>
         val ranges = table.ranges(8)
         table.assertCovers(ranges)
-        ranges.foreach(range => assert(table.count(range.filterExpr) > 0, range))
+        ranges.foreach(range => assert(table.count(where(range)) > 0, range))
     }
   }
 
@@ -286,10 +286,13 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
 
     // every row in exactly one range, checked row by row and through the primary index
     def assertCovers(ranges: Seq[PrimaryKeyRange]): Unit = {
-      assert(count(ranges.map(range => s"(${range.filterExpr})").mkString("", " + ", " != 1")) === 0)
-      assert(ranges.map(range => count(range.filterExpr)).sum === count("1=1"))
+      assert(count(ranges.map(range => s"(${where(range)})").mkString("", " + ", " != 1")) === 0)
+      assert(ranges.map(range => count(where(range))).sum === count("1=1"))
     }
   }
+
+  // the rows of a range, as `Table.count` takes them
+  private def where(range: PrimaryKeyRange): String = range.filterExpr.getOrElse("1=1")
 
   private def mergeTree(columns: String, clauses: String, settings: String*): String =
     s"$columns ENGINE = MergeTree $clauses SETTINGS ${(s"index_granularity = $granule" +: settings).mkString(", ")}"

@@ -39,8 +39,11 @@ case class ScanJobDescription(
   limit: Option[Int] = None
 ) {
 
-  /** The filters as one WHERE conjunct, `1=1` without any. */
-  def filtersExpr: String = ("1=1" +: filters.map(_.sql)).map(f => s"($f)").mkString(" AND ")
+  /** The WHERE clause of a task: its own filter and the pushed filters, empty without any. */
+  def whereClause(taskFilter: Option[String]): String = {
+    val conditions = taskFilter.toSeq ++ filters.map(_.sql)
+    if (conditions.isEmpty) "" else conditions.map(c => s"($c)").mkString("WHERE ", " AND ", "")
+  }
 
   def groupByClause: String = pushedGroupBy.filter(_.nonEmpty).fold("")(_.mkString("GROUP BY ", ", ", ""))
 

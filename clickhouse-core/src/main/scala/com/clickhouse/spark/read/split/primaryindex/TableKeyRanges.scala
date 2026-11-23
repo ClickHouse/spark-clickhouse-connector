@@ -28,6 +28,6 @@ case class NotSplittable(reason: String, cause: Option[Throwable] = None) extend
 /** The key ranges `table` is read in, one task each from one of `nodes`, or why it is read in one task. */
 case class TableKeyRanges(table: TableSpec, nodes: Nodes, ranges: Either[Unsplit, Seq[PrimaryKeyRange]]) {
 
-  /** The filter of every task of the table: one per range, or `1=1` for the whole of it. */
-  def filterExprs: Seq[String] = ranges.fold(_ => Seq("1=1"), _.map(_.filterExpr))
+  /** The filter of every task of the table: one per range, or none for the whole of it. */
+  def filterExprs: Seq[Option[String]] = ranges.fold(_ => Seq(None), _.map(_.filterExpr))
 }

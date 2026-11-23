@@ -155,7 +155,7 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
       withSQLConf(READ_TASK_SPLIT_STRATEGY.key -> TASK_SPLIT_STRATEGY_PRIMARY_INDEX) {
         // a shard holds one row, too few to cut, so primaryIndexSplit reads it in a task
         val byShard = inputPartitions(spark.table(s"$db.$tbl_dist"))
-        assert(byShard.length === 4 && byShard.forall(p => p.table.name == tbl_local && p.filterExpr == "1=1"))
+        assert(byShard.length === 4 && byShard.forall(p => p.table.name == tbl_local && p.filterExpr.isEmpty))
         checkAnswer(spark.table(s"$db.$tbl_dist").select("id"), Seq(Row(1L), Row(2L), Row(3L), Row(4L)))
 
         // without convertLocal there is no index across shards, and the read is one task through the engine
@@ -201,7 +201,7 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
           val df = spark.table(s"$db.$tbl_dist")
           val parts = inputPartitions(df)
           assert(parts.length === 8)
-          assert(parts.forall(p => p.table.name == tbl_local && p.filterExpr.startsWith("(`id` ")))
+          assert(parts.forall(p => p.table.name == tbl_local && p.filterExpr.exists(_.startsWith("(`id` "))))
           assert(parts.groupBy(_.candidateNodes.nodes.head).values.forall(_.length == 2))
           df.rdd.mapPartitions(it => Iterator(it.size)).collect()
             .foreach(n => assert(math.abs(n - rows / 8) <= granule))

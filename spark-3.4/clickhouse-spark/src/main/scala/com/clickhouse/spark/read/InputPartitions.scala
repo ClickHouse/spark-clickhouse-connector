@@ -27,7 +27,7 @@ case class ClickHousePartitioning(inputParts: Array[ClickHouseInputPartition]) e
 /** A read task: the rows of `table` that `filterExpr` selects, read from one of `candidateNodes`. */
 case class ClickHouseInputPartition(
   table: TableSpec,
-  filterExpr: String, // a WHERE conjunct, rendered on the driver; `1=1` for the whole table
+  filterExpr: Option[String], // a WHERE conjunct, rendered on the driver; none for the whole table
   candidateNodes: Nodes, // try to use them only when preferredNode unavailable
   preferredNode: Option[NodeSpec] = None // TODO assigned by ScanBuilder in Spark Driver side
 ) extends InputPartition {

@@ -25,22 +25,22 @@ import java.time.LocalDateTime
 class PrimaryKeyRangeSuite extends AnyFunSuite {
 
   test("a single-entry range compares the entry with each bound") {
-    assert(PrimaryKeyRange(Seq("`id`"), None, None).filterExpr === "1=1")
-    assert(PrimaryKeyRange(Seq("`id`"), Some(Seq("10")), None).filterExpr === "(`id` >= 10)")
-    assert(PrimaryKeyRange(Seq("`id`"), None, Some(Seq("20"))).filterExpr === "(`id` < 20)")
+    assert(PrimaryKeyRange(Seq("`id`"), None, None).filterExpr === None)
+    assert(PrimaryKeyRange(Seq("`id`"), Some(Seq("10")), None).filterExpr === Some("(`id` >= 10)"))
+    assert(PrimaryKeyRange(Seq("`id`"), None, Some(Seq("20"))).filterExpr === Some("(`id` < 20)"))
     assert(PrimaryKeyRange(Seq("`id`"), Some(Seq("10")), Some(Seq("20"))).filterExpr ===
-      "(`id` >= 10) AND (`id` < 20)")
+      Some("(`id` >= 10) AND (`id` < 20)"))
   }
 
   test("a multi-entry range compares the entries lexicographically, expressions in parentheses") {
     assert(PrimaryKeyRange(Seq("`a`", "`b`"), Some(Seq("1", "2")), None).filterExpr ===
-      "(`a` > 1 OR (`a` = 1 AND `b` >= 2))")
+      Some("(`a` > 1 OR (`a` = 1 AND `b` >= 2))"))
     assert(PrimaryKeyRange(Seq("`a`", "`b`", "`c`"), Some(Seq("1", "2", "3")), Some(Seq("4", "5", "6"))).filterExpr ===
-      "(`a` > 1 OR (`a` = 1 AND (`b` > 2 OR (`b` = 2 AND `c` >= 3)))) AND " +
-      "(`a` < 4 OR (`a` = 4 AND (`b` < 5 OR (`b` = 5 AND `c` < 6))))")
+      Some("(`a` > 1 OR (`a` = 1 AND (`b` > 2 OR (`b` = 2 AND `c` >= 3)))) AND " +
+        "(`a` < 4 OR (`a` = 4 AND (`b` < 5 OR (`b` = 5 AND `c` < 6))))"))
     val hour = "toDateTime('2024-01-05 10:00:00', 'UTC')"
     assert(PrimaryKeyRange(Seq("(toStartOfHour(ts))", "`id`"), Some(Seq(hour, "7")), None).filterExpr ===
-      s"((toStartOfHour(ts)) > $hour OR ((toStartOfHour(ts)) = $hour AND `id` >= 7))")
+      Some(s"((toStartOfHour(ts)) > $hour OR ((toStartOfHour(ts)) = $hour AND `id` >= 7))"))
   }
 
   test("ranges are cut on integer, date, date time, string and UUID keys") {
@@ -147,7 +147,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     assert(entries.map(_.sql) === Seq("(toStartOfHour(`event time`))", "`id`"))
     // an operator that binds looser than a comparison stays one operand of a range bound
     val flags = splittableKeyPrefix(index ++ Seq("and(a, b)" -> "UInt8"), Seq("a AND b"), columns)
-    assert(PrimaryKeyRange(flags.map(_.sql), Some(Seq("1")), None).filterExpr === "((a AND b) >= 1)")
+    assert(PrimaryKeyRange(flags.map(_.sql), Some(Seq("1")), None).filterExpr === Some("((a AND b) >= 1)"))
     assert(entries.head.identifier === "`toStartOfHour(event time)`")
     assert(entries.head === MonotonicEntry(
       "toStartOfHour(event time)",

@@ -21,9 +21,10 @@ package com.clickhouse.spark.read.split.primaryindex
  */
 case class PrimaryKeyRange(key: Seq[String], lower: Option[Seq[String]], upper: Option[Seq[String]]) {
 
-  def filterExpr: String = {
+  /** The rows of the range as a WHERE conjunct. None without bounds: the whole table. */
+  def filterExpr: Option[String] = {
     val bounds = lower.map(bound(_, ">", ">=")).toSeq ++ upper.map(bound(_, "<", "<"))
-    if (bounds.isEmpty) "1=1" else bounds.map(b => s"($b)").mkString(" AND ")
+    if (bounds.isEmpty) None else Some(bounds.map(b => s"($b)").mkString(" AND "))
   }
 
   // expanded into `k1 > v1 OR (k1 = v1 AND ...)`, as ClickHouse's key analysis ignores tuple comparisons
