@@ -14,19 +14,28 @@
 
 package com.clickhouse.spark.read.split.primaryindex
 
-/** `f(column, constants...)`: applies `f` to a literal of `column`, cast to the column's type. */
-private[primaryindex] case class Monotonic(column: String, columnType: String, before: String, after: String) {
-  def apply(literal: String): String = s"${before}CAST(${castable(literal)} AS $columnType)$after"
+/**
+ * `f(wrappedColumn, constants...)` of the ClickHouse primary key: applies `f` to a literal of the column it wraps,
+ * cast to that column's type.
+ */
+private[primaryindex] case class MonotonicPrimaryKeyFunction(
+  wrappedColumn: String,
+  wrappedColumnType: String,
+  before: String,
+  after: String
+) {
+  def apply(literal: String): String = s"${before}CAST(${castable(literal)} AS $wrappedColumnType)$after"
 
   // a DateTime does not parse the fractional seconds a timestamp literal may carry
   private def castable(literal: String): String = literal match {
-    case Monotonic.FractionalTimestamp(seconds) if KeyType.of(columnType).contains(KeyType.DateTimeKey(None)) =>
+    case MonotonicPrimaryKeyFunction.FractionalTimestamp(seconds)
+        if PrimaryKeyType.of(wrappedColumnType).contains(PrimaryKeyType.DateTimeKey(None)) =>
       s"'$seconds'"
     case _ => literal
   }
 }
 
-private[primaryindex] object Monotonic {
+private[primaryindex] object MonotonicPrimaryKeyFunction {
 
   /**
    * ClickHouse functions that never decrease as their date, time or timestamp argument grows, so that a range of the
@@ -99,25 +108,45 @@ private[primaryindex] object Monotonic {
   private val FractionalTimestamp = "'(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\.\\d+'".r
 
   private val Call = "(\\w+)\\((.*)\\)".r
+  private val Number = "-?\\d+(?:\\.\\d+)?".r
+  private val StringLiteral = "'(?:[^'\\\\]|\\\\.)*'".r
+
+  // where the column stands in a call of these; in the others it is the first argument
+  private val ColumnPosition = Map("dateTrunc" -> 1, "date_trunc" -> 1).withDefaultValue(0)
+
+  // these read a small integer as days and a larger one as seconds, so they restart over an integer column
+  private val NotOverIntegers = Set("toDate", "toDate32")
 
   /**
    * The monotonic time function of one date, time or integer table column that `expression` is, its constant
-   * arguments kept. `expression` is ClickHouse's own formatting of the key entry.
+   * arguments kept. The column stands where the function grows with it, and every other argument is a constant.
+   * `expression` is ClickHouse's own formatting of the key entry.
    */
-  def of(expression: String, tableColumns: Map[String, String]): Option[Monotonic] =
+  def of(expression: String, tableColumns: Map[String, String]): Option[MonotonicPrimaryKeyFunction] =
     expression match {
       case Call(function, argList) if MonotonicTimeFunctions.contains(function) =>
         SqlText.splitArgs(argList).flatMap { args =>
-          args.indices.filter(i => tableColumns.contains(SqlText.unquote(args(i)))) match {
-            // on a String the functions follow string order instead
-            case Seq(i) if KeyType.isTimeOrInteger(tableColumns(SqlText.unquote(args(i)))) =>
-              val column = SqlText.unquote(args(i))
+          val i = ColumnPosition(function)
+          val constants = args.indices.filter(_ != i).forall(j => isConstant(args(j)))
+          args.lift(i).map(SqlText.unquote).filter(tableColumns.contains).collect {
+            case column if constants && monotonicOver(function, tableColumns(column)) =>
               val before = s"$function(" + args.take(i).map(_ + ", ").mkString
               val after = args.drop(i + 1).map(", " + _).mkString + ")"
-              Some(Monotonic(column, tableColumns(column), before, after))
-            case _ => None
+              MonotonicPrimaryKeyFunction(column, tableColumns(column), before, after)
           }
         }
       case _ => None
     }
+
+  // on a String the functions follow string order instead
+  private def monotonicOver(function: String, columnType: String): Boolean =
+    PrimaryKeyType.isTimeOrInteger(columnType) &&
+      !(NotOverIntegers.contains(function) && PrimaryKeyType.of(columnType).contains(PrimaryKeyType.IntegerKey))
+
+  // a number, a string, or a call of constants such as toIntervalHour(1)
+  private def isConstant(arg: String): Boolean = arg match {
+    case Number() | StringLiteral() => true
+    case Call(_, argList) => SqlText.splitArgs(argList).exists(_.forall(isConstant))
+    case _ => false
+  }
 }

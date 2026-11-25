@@ -21,9 +21,9 @@ import com.clickhouse.spark.expr.PushedFilter
  * A comparison of a column with a monotonic time function of it in the key applies to the function's value. Other
  * filters apply in the tasks only.
  */
-private[primaryindex] object IndexConditions {
+private[primaryindex] object PrimaryIndexConditions {
 
-  def apply(key: Seq[KeyEntry], filter: PushedFilter): Seq[String] = filter match {
+  def apply(key: Seq[PrimaryKeyEntry], filter: PushedFilter): Seq[String] = filter match {
     case PushedFilter.Other(sql, columns) =>
       val entries = key.collect { case entry: ColumnEntry if columns.contains(entry.name) => entry }
       if (columns.subsetOf(entries.map(_.name).toSet)) Seq(orUnloaded(key, entries, sql)) else Nil
@@ -31,7 +31,7 @@ private[primaryindex] object IndexConditions {
   }
 
   // key entries after a high-cardinality first entry may be left unloaded, reading as their default: keep those
-  private def orUnloaded(key: Seq[KeyEntry], entries: Seq[KeyEntry], condition: String): String = {
+  private def orUnloaded(key: Seq[PrimaryKeyEntry], entries: Seq[PrimaryKeyEntry], condition: String): String = {
     val unloaded = entries.filterNot(_ == key.head).map(_.identifier).distinct.sorted
       .map(id => s"$id = defaultValueOfArgumentType($id)")
     (s"($condition)" +: unloaded).mkString(" OR ")

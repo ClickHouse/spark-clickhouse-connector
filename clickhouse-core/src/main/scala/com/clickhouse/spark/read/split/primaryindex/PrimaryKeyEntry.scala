@@ -21,10 +21,10 @@ import com.clickhouse.spark.expr.PushedFilter
  * An entry of the split key. The column of `mergeTreeIndex` named `name` holds its values; `sql` is how a task's
  * filter writes it against the table.
  */
-sealed private[primaryindex] trait KeyEntry {
+sealed private[primaryindex] trait PrimaryKeyEntry {
   def name: String
   def sql: String
-  def keyType: KeyType
+  def keyType: PrimaryKeyType
 
   /** In the cut query, where the entry is a column of the index. */
   def identifier: String = Utils.wrapBackQuote(name)
@@ -34,7 +34,7 @@ sealed private[primaryindex] trait KeyEntry {
 }
 
 /** A table column, written back-quoted. */
-private[primaryindex] case class ColumnEntry(name: String, keyType: KeyType) extends KeyEntry {
+private[primaryindex] case class ColumnEntry(name: String, keyType: PrimaryKeyType) extends PrimaryKeyEntry {
   def sql: String = Utils.wrapBackQuote(name)
 
   def indexCondition(filter: PushedFilter): Option[String] = filter match {
@@ -45,13 +45,19 @@ private[primaryindex] case class ColumnEntry(name: String, keyType: KeyType) ext
 }
 
 /** A monotonic time function of a table column, so a filter on that column constrains it. */
-private[primaryindex] case class MonotonicEntry(name: String, sql: String, keyType: KeyType, function: Monotonic)
-    extends KeyEntry {
+private[primaryindex] case class MonotonicEntry(
+  name: String,
+  sql: String,
+  keyType: PrimaryKeyType,
+  keyFunction: MonotonicPrimaryKeyFunction
+) extends PrimaryKeyEntry {
 
+  // the column Spark filters on against the column ClickHouse's key function wraps
   def indexCondition(filter: PushedFilter): Option[String] = filter match {
-    case PushedFilter.Compare(function.column, op, value) => Some(s"$identifier ${relaxed(op).sql} ${function(value)}")
-    case PushedFilter.In(function.column, values) =>
-      Some(s"$identifier IN (${values.map(function.apply).mkString(", ")})")
+    case PushedFilter.Compare(filterColumn, op, value) if filterColumn == keyFunction.wrappedColumn =>
+      Some(s"$identifier ${relaxed(op).sql} ${keyFunction(value)}")
+    case PushedFilter.In(filterColumn, values) if filterColumn == keyFunction.wrappedColumn =>
+      Some(s"$identifier IN (${values.map(keyFunction.apply).mkString(", ")})")
     case _ => None
   }
 
@@ -64,24 +70,27 @@ private[primaryindex] case class MonotonicEntry(name: String, sql: String, keyTy
 }
 
 /** Any other expression: cut on, but no filter constrains it. */
-private[primaryindex] case class OpaqueEntry(name: String, sql: String, keyType: KeyType) extends KeyEntry {
+private[primaryindex] case class OpaqueEntry(name: String, sql: String, keyType: PrimaryKeyType)
+    extends PrimaryKeyEntry {
   def indexCondition(filter: PushedFilter): Option[String] = None
 }
 
-private[primaryindex] object KeyEntry {
+private[primaryindex] object PrimaryKeyEntry {
 
   /**
    * The entry the index column `name` of `chType` is, `spelling` being ClickHouse's formatting of it in the primary
    * key. None when ranges can't be cut on its type.
    */
-  def of(name: String, chType: String, spelling: String, tableColumns: Map[String, String]): Option[KeyEntry] =
-    KeyType.of(chType).map { keyType =>
+  def of(name: String, chType: String, spelling: String, tableColumns: Map[String, String]): Option[PrimaryKeyEntry] =
+    PrimaryKeyType.of(chType).map { keyType =>
       // parenthesized, as an entry like `a AND b` binds looser than the comparison of a range bound
       val sql = s"($spelling)"
       if (tableColumns.contains(name)) ColumnEntry(name, keyType)
-      else if (keyType == KeyType.BytesKey) OpaqueEntry(name, sql, keyType)
-      else Monotonic.of(spelling, tableColumns).fold[KeyEntry](OpaqueEntry(name, sql, keyType)) { function =>
-        MonotonicEntry(name, sql, keyType, function)
-      }
+      else if (keyType == PrimaryKeyType.BytesKey) OpaqueEntry(name, sql, keyType)
+      else
+        MonotonicPrimaryKeyFunction.of(spelling, tableColumns).fold[PrimaryKeyEntry](OpaqueEntry(name, sql, keyType)) {
+          keyFunction =>
+            MonotonicEntry(name, sql, keyType, keyFunction)
+        }
     }
 }

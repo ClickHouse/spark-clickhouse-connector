@@ -15,8 +15,12 @@
 package com.clickhouse.spark.read.split.primaryindex
 
 import com.clickhouse.spark.expr.PushedFilter
-import com.clickhouse.spark.read.split.primaryindex.KeyType._
-import com.clickhouse.spark.read.split.primaryindex.PrimaryKeyRangePlanner.{cutsQuery, splittableKeyPrefix}
+import com.clickhouse.spark.read.split.primaryindex.PrimaryKeyType._
+import com.clickhouse.spark.read.split.primaryindex.PrimaryKeyRangePlanner.{
+  cutsQuery,
+  getPushedFiltersOnPrimaryKey,
+  splittableKeyPrefix
+}
 import com.clickhouse.spark.spec.TableSpec
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -45,18 +49,18 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
 
   test("ranges are cut on integer, date, date time, string and UUID keys") {
     Seq("Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64").foreach { t =>
-      assert(KeyType.of(t) === Some(IntegerKey), t)
+      assert(PrimaryKeyType.of(t) === Some(IntegerKey), t)
     }
-    Seq("Date", "Date32").foreach(t => assert(KeyType.of(t) === Some(DateKey), t))
-    assert(KeyType.of("UUID") === Some(UuidKey))
-    assert(KeyType.of("DateTime") === Some(DateTimeKey(None)))
-    assert(KeyType.of("DateTime('Asia/Kolkata')") === Some(DateTimeKey(None)))
-    assert(KeyType.of("DateTime64(3)") === Some(DateTimeKey(Some(3))))
-    assert(KeyType.of("DateTime64(6, 'Asia/Kolkata')") === Some(DateTimeKey(Some(6))))
+    Seq("Date", "Date32").foreach(t => assert(PrimaryKeyType.of(t) === Some(DateKey), t))
+    assert(PrimaryKeyType.of("UUID") === Some(UuidKey))
+    assert(PrimaryKeyType.of("DateTime") === Some(DateTimeKey(None)))
+    assert(PrimaryKeyType.of("DateTime('Asia/Kolkata')") === Some(DateTimeKey(None)))
+    assert(PrimaryKeyType.of("DateTime64(3)") === Some(DateTimeKey(Some(3))))
+    assert(PrimaryKeyType.of("DateTime64(6, 'Asia/Kolkata')") === Some(DateTimeKey(Some(6))))
     Seq("String", "FixedString(16)", "LowCardinality(String)", "LowCardinality(FixedString(2))").foreach { t =>
-      assert(KeyType.of(t) === Some(BytesKey), t)
+      assert(PrimaryKeyType.of(t) === Some(BytesKey), t)
     }
-    assert(KeyType.of("LowCardinality(UInt32)") === Some(IntegerKey))
+    assert(PrimaryKeyType.of("LowCardinality(UInt32)") === Some(IntegerKey))
   }
 
   test("ranges are not cut on types with values outside the order or inexact literals") {
@@ -72,7 +76,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       "Enum8('a' = 1)",
       "Array(Int32)",
       "Tuple(Int32, String)"
-    ).foreach(t => assert(KeyType.of(t) === None, t))
+    ).foreach(t => assert(PrimaryKeyType.of(t) === None, t))
   }
 
   test("cut values are written back as exact literals") {
@@ -106,7 +110,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     "event time" -> "DateTime",
     "s" -> "String"
   )
-  private val hourOfTs = Monotonic("ts", "DateTime", "toStartOfHour(", ")")
+  private val hourOfTs = MonotonicPrimaryKeyFunction("ts", "DateTime", "toStartOfHour(", ")")
 
   test("the split key is the primary key prefix of supported types, columns and expressions alike") {
     val key = Seq("tenant", "ts", "id")
@@ -154,7 +158,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       "toStartOfHour(event time)",
       "(toStartOfHour(`event time`))",
       DateTimeKey(None),
-      Monotonic("event time", "DateTime", "toStartOfHour(", ")")
+      MonotonicPrimaryKeyFunction("event time", "DateTime", "toStartOfHour(", ")")
     ))
     // a String-typed function result follows string order, so a filter on its column can't place the cuts
     assert(splittableKeyPrefix(index ++ Seq("toString(ts)" -> "String"), Seq("toString(ts)"), columns) ===
@@ -163,38 +167,78 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
 
   test("a monotonic time function is monotonic over a date, time or integer column") {
     Seq("Date", "Date32", "DateTime", "DateTime64(3, 'UTC')", "UInt32", "LowCardinality(Int64)")
-      .foreach(t => assert(KeyType.isTimeOrInteger(t), t))
-    Seq("String", "UUID", "Nullable(DateTime)", "Float64").foreach(t => assert(!KeyType.isTimeOrInteger(t), t))
+      .foreach(t => assert(PrimaryKeyType.isTimeOrInteger(t), t))
+    Seq("String", "UUID", "Nullable(DateTime)", "Float64").foreach(t => assert(!PrimaryKeyType.isTimeOrInteger(t), t))
   }
 
   test("a monotonic time function of one column is recognised with its constant arguments") {
-    assert(Monotonic.of("toStartOfHour(ts)", columns) === Some(hourOfTs))
-    assert(Monotonic.of("toStartOfHour(`ts`)", columns) === Some(hourOfTs))
-    assert(Monotonic.of("toYYYYMM(ts)", columns) === Some(Monotonic("ts", "DateTime", "toYYYYMM(", ")")))
-    assert(Monotonic.of("date_trunc('hour', ts, 'UTC')", columns) ===
-      Some(Monotonic("ts", "DateTime", "date_trunc('hour', ", ", 'UTC')")))
-    assert(Monotonic.of("toStartOfInterval(ts, toIntervalHour(1))", columns) ===
-      Some(Monotonic("ts", "DateTime", "toStartOfInterval(", ", toIntervalHour(1))")))
-    assert(Monotonic.of("toStartOfDay(ts, 'Europe/Paris')", columns) ===
-      Some(Monotonic("ts", "DateTime", "toStartOfDay(", ", 'Europe/Paris')")))
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfHour(ts)", columns) === Some(hourOfTs))
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfHour(`ts`)", columns) === Some(hourOfTs))
+    assert(MonotonicPrimaryKeyFunction.of("toYYYYMM(ts)", columns) === Some(MonotonicPrimaryKeyFunction(
+      "ts",
+      "DateTime",
+      "toYYYYMM(",
+      ")"
+    )))
+    assert(MonotonicPrimaryKeyFunction.of("date_trunc('hour', ts, 'UTC')", columns) ===
+      Some(MonotonicPrimaryKeyFunction("ts", "DateTime", "date_trunc('hour', ", ", 'UTC')")))
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfInterval(ts, toIntervalHour(1))", columns) ===
+      Some(MonotonicPrimaryKeyFunction("ts", "DateTime", "toStartOfInterval(", ", toIntervalHour(1))")))
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfDay(ts, 'Europe/Paris')", columns) ===
+      Some(MonotonicPrimaryKeyFunction("ts", "DateTime", "toStartOfDay(", ", 'Europe/Paris')")))
     // periodic, not a call, two columns, no column, an unknown column, unbalanced
-    assert(Monotonic.of("toHour(ts)", columns) === None)
-    assert(Monotonic.of("toStartOfHour(ts) + 1", columns) === None)
-    assert(Monotonic.of("plus(toStartOfHour(ts), 1)", columns) === None)
-    assert(Monotonic.of("toStartOfInterval(ts, id)", columns) === None)
-    assert(Monotonic.of("toStartOfHour(now())", columns) === None)
-    assert(Monotonic.of("toStartOfHour(other)", columns) === None)
-    assert(Monotonic.of("toStartOfHour(ts))", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("toHour(ts)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfHour(ts) + 1", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("plus(toStartOfHour(ts), 1)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfInterval(ts, id)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfHour(now())", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfHour(other)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("toStartOfHour(ts))", columns) === None)
     // a String column orders as text, not as time; month-level shifts of a DateTime are not monotonic either
-    assert(Monotonic.of("toDateTime(s)", columns) === None)
-    assert(Monotonic.of("addMonths(ts, 1)", columns) === None)
-    assert(Monotonic.of("addDays(ts, 1)", columns) === Some(Monotonic("ts", "DateTime", "addDays(", ", 1)")))
+    assert(MonotonicPrimaryKeyFunction.of("toDateTime(s)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("addMonths(ts, 1)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("addDays(ts, 1)", columns) === Some(MonotonicPrimaryKeyFunction(
+      "ts",
+      "DateTime",
+      "addDays(",
+      ", 1)"
+    )))
+    // constants as ClickHouse formats them: negative, nested in a call
+    assert(MonotonicPrimaryKeyFunction.of("addDays(ts, -1)", columns) === Some(MonotonicPrimaryKeyFunction(
+      "ts",
+      "DateTime",
+      "addDays(",
+      ", -1)"
+    )))
+    assert(MonotonicPrimaryKeyFunction.of(
+      "toStartOfInterval(ts, toIntervalHour(1), toDateTime('2024-01-01 00:30:00'))",
+      columns
+    ) ===
+      Some(MonotonicPrimaryKeyFunction(
+        "ts",
+        "DateTime",
+        "toStartOfInterval(",
+        ", toIntervalHour(1), toDateTime('2024-01-01 00:30:00'))"
+      )))
+    // the column where the function decreases with it, and beside an argument that is not a constant
+    assert(MonotonicPrimaryKeyFunction.of("subtractDays(toDate('2030-01-01'), id)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("addSeconds(ts, unknown * 60)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("addSeconds(ts, now())", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("date_trunc(ts, 'hour')", columns) === None)
+    // toDate reads a small integer as days and a larger one as seconds
+    assert(MonotonicPrimaryKeyFunction.of("toDate(id)", columns) === None)
+    assert(MonotonicPrimaryKeyFunction.of("toDate(ts)", columns) === Some(MonotonicPrimaryKeyFunction(
+      "ts",
+      "DateTime",
+      "toDate(",
+      ")"
+    )))
     assert(hourOfTs("'2024-01-05 00:00:00'") === "toStartOfHour(CAST('2024-01-05 00:00:00' AS DateTime))")
   }
 
   test("a monotonic function of a DateTime column drops the fractional seconds of a literal") {
     def hourOf(columnType: String): String =
-      Monotonic("ts", columnType, "toStartOfHour(", ")")("'2024-01-05 00:00:00.123456'")
+      MonotonicPrimaryKeyFunction("ts", columnType, "toStartOfHour(", ")")("'2024-01-05 00:00:00.123456'")
     // a DateTime does not parse them, and the comparison is relaxed to the function's value anyway
     assert(hourOf("DateTime") === "toStartOfHour(CAST('2024-01-05 00:00:00' AS DateTime))")
     assert(hourOf("DateTime('UTC')") === "toStartOfHour(CAST('2024-01-05 00:00:00' AS DateTime('UTC')))")
@@ -214,7 +258,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       PushedFilter.Compare("value", PushedFilter.Op.Gt, "1"),
       PushedFilter.Other("`tenant` = `value`", Set("tenant", "value"))
     )
-    assert(cutsQuery(tableSpec, key, filters, settings) ===
+    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings) ===
       """SELECT hex(`tenant`), toString(`ts`, 'UTC')
         |FROM (
         |  SELECT `tenant`, `ts`,
@@ -228,7 +272,12 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
         |LIMIT 1 BY _slice
         |""".stripMargin)
     // a maximum caps what the rows the filters keep give
-    assert(cutsQuery(tableSpec, key, filters, settings.copy(maxParallelism = Some(4))).contains(
+    assert(cutsQuery(
+      tableSpec,
+      key,
+      getPushedFiltersOnPrimaryKey(key, filters),
+      settings.copy(maxParallelism = Some(4))
+    ).contains(
       "intDiv(_rows_before * least(4, greatest(6, toUInt64(ceil(sum(rows_in_granule) OVER () / 4000000)))), " +
         "sum(rows_in_granule) OVER ()) AS _slice"
     ))
@@ -246,7 +295,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       PushedFilter.Compare("id", PushedFilter.Op.Gt, "5"),
       PushedFilter.Other("`ts` IS NOT NULL", Set("ts"))
     )
-    assert(cutsQuery(tableSpec, key, filters, settings) ===
+    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings) ===
       """SELECT toString(`toStartOfHour(ts)`, 'UTC'), toString(`id`)
         |FROM (
         |  SELECT `toStartOfHour(ts)`, `id`,

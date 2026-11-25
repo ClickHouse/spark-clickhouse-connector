@@ -15,14 +15,14 @@
 package com.clickhouse.spark.read.split.primaryindex
 
 /** How a key column's cut values are read from the index and written back as SQL literals. */
-sealed private[primaryindex] trait KeyType {
+sealed private[primaryindex] trait PrimaryKeyType {
   def read(column: String): String
   def literal(value: String): String
 }
 
-private[primaryindex] object KeyType {
+private[primaryindex] object PrimaryKeyType {
 
-  case object IntegerKey extends KeyType {
+  case object IntegerKey extends PrimaryKeyType {
     def read(column: String): String = s"toString($column)"
     def literal(value: String): String = {
       require(value.matches("-?\\d+"), s"Not an integer: $value")
@@ -31,7 +31,7 @@ private[primaryindex] object KeyType {
   }
 
   // Date, Date32 and UUID round-trip through their string form
-  sealed abstract class StringFormKey extends KeyType {
+  sealed abstract class StringFormKey extends PrimaryKeyType {
     def read(column: String): String = s"toString($column)"
     def literal(value: String): String = SqlText.quote(value)
   }
@@ -40,7 +40,7 @@ private[primaryindex] object KeyType {
   case object UuidKey extends StringFormKey
 
   // in UTC, so a cut does not depend on the server's or the column's time zone
-  case class DateTimeKey(precision: Option[Int]) extends KeyType {
+  case class DateTimeKey(precision: Option[Int]) extends PrimaryKeyType {
     def read(column: String): String = s"toString($column, 'UTC')"
     def literal(value: String): String = precision match {
       case Some(p) => s"toDateTime64(${SqlText.quote(value)}, $p, 'UTC')"
@@ -49,7 +49,7 @@ private[primaryindex] object KeyType {
   }
 
   // hex-encoded, as the JSON output does not carry arbitrary bytes
-  case object BytesKey extends KeyType {
+  case object BytesKey extends PrimaryKeyType {
     def read(column: String): String = s"hex($column)"
     def literal(value: String): String = bytesLiteral(value)
   }
@@ -61,7 +61,7 @@ private[primaryindex] object KeyType {
   private val LowCardinalityType = "LowCardinality\\((.*)\\)".r
 
   /** The key types ranges can be cut on. NULL and NaN fall outside every range, so Nullable and floats can't. */
-  def of(clickHouseType: String): Option[KeyType] = clickHouseType match {
+  def of(clickHouseType: String): Option[PrimaryKeyType] = clickHouseType match {
     case LowCardinalityType(inner) => of(inner)
     case IntegerType() => Some(IntegerKey)
     case "Date" | "Date32" => Some(DateKey)
