@@ -34,7 +34,7 @@ object TaskSplit {
    * One task per range of the primary key; of every shard's local table for a Distributed table, a shard that can't
    * be split being one task.
    */
-  case class PrimaryIndexSplit(tables: Seq[TableKeyRanges]) extends TaskSplit
+  case class PrimaryIndexSplit(tableKeyRanges: Seq[TableKeyRanges]) extends TaskSplit
 
   /** Why a read is one task. */
   sealed trait OneTaskReason {
@@ -96,7 +96,7 @@ object TaskSplit {
         primaryKeyRanges match {
           case Seq(TableKeyRanges(_, _, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why))
           case Seq(TableKeyRanges(_, _, Left(LimitedToOneTask))) => OneTask(MaxParallelismOne)
-          case tables => PrimaryIndexSplit(tables)
+          case tableKeyRanges => PrimaryIndexSplit(tableKeyRanges)
         }
     }
   }
@@ -119,19 +119,20 @@ object TaskSplit {
       case OneTask(reason: Fallback) => Seq(SplitLog.Warn(s"Reading $table as one task, $slow: ${reason.message}"))
       case PartitionSplit(partitions) =>
         Seq(SplitLog.Info(s"Reading $table in ${partitions.length} tasks by ClickHouse partition"))
-      case PrimaryIndexSplit(tables) =>
+      case PrimaryIndexSplit(tableKeyRanges) =>
         // only the shards of a Distributed table are unsplit here: a lone unsplit table is one task
-        val unsplit = tables.flatMap(_.ranges.left.toOption)
+        val unsplit = tableKeyRanges.flatMap(_.ranges.left.toOption)
         val shardLogs = unsplit.distinct.map { why =>
-          val shards = s"Reading ${unsplit.count(_ == why)} of ${tables.length} shards of $table as one task each"
+          val shards =
+            s"Reading ${unsplit.count(_ == why)} of ${tableKeyRanges.length} shards of $table as one task each"
           why match {
             case LimitedToOneTask =>
               SplitLog.Info(s"$shards: ${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} leaves one task per shard")
             case NotSplittable(reason, cause) => SplitLog.Warn(s"$shards, $slow: $reason", cause)
           }
         }
-        val tasks = tables.map(_.filterExprs.length).sum
-        val each = tables.flatMap(_.ranges.toOption).headOption
+        val tasks = tableKeyRanges.map(_.filterExprs.length).sum
+        val each = tableKeyRanges.flatMap(_.ranges.toOption).headOption
           .fold("shard")(ranges => s"range of (${ranges.head.key.mkString(", ")})")
         shardLogs :+ SplitLog.Info(s"Reading $table in $tasks tasks, one per $each")
     }

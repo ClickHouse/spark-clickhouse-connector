@@ -230,8 +230,8 @@ class ClickHouseBatchScan(
         val byId = scanJob.readOptions.splitByPartitionId
         // TODO pickup preferred
         partitions.map(p => ClickHouseInputPartition(p.table, p.filterExpr(byId), p.nodes))
-      case PrimaryIndexSplit(tables) =>
-        tables.flatMap(t => t.filterExprs.map(ClickHouseInputPartition(t.table, _, t.nodes)))
+      case PrimaryIndexSplit(tableKeyRanges) =>
+        tableKeyRanges.flatMap(t => t.filterExprs.map(ClickHouseInputPartition(t.table, _, t.nodes)))
     }
     tasks.toArray
   }
