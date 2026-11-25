@@ -18,6 +18,8 @@ import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.read.format.{ClickHouseBinaryReader, ClickHouseJsonReader}
 import com.clickhouse.spark.read.TaskSplit._
+import com.clickhouse.spark.read.split.partition.TablePartition
+import com.clickhouse.spark.read.split.primaryindex.TableKeyRanges
 import com.clickhouse.spark.{BlocksReadMetric, BytesReadMetric, ClickHouseHelper, Logging, SQLHelper, Utils}
 import org.apache.spark.sql.catalyst.{InternalRow, SQLConfHelper}
 import org.apache.spark.sql.clickhouse.{ClickHouseUnsupportedType, ExprUtils}
@@ -225,16 +227,26 @@ class ClickHouseBatchScan(
   @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {
     logSplit(taskSplit)
     val tasks = taskSplit match {
-      case OneTask(_) => Seq(ClickHouseInputPartition(scanJob.tableSpec, None, scanJob.node))
-      case PartitionSplit(partitions) =>
-        val byId = scanJob.readOptions.splitByPartitionId
-        // TODO pickup preferred
-        partitions.map(p => ClickHouseInputPartition(p.table, p.filterExpr(byId), p.nodes))
-      case PrimaryIndexSplit(tableKeyRanges) =>
-        tableKeyRanges.flatMap(t => t.filterExprs.map(ClickHouseInputPartition(t.table, _, t.nodes)))
+      case OneTask(_) => Seq(wholeTableTask)
+      case PartitionSplit(partitions) => partitions.map(partitionTask)
+      case PrimaryIndexSplit(tableKeyRanges) => tableKeyRanges.flatMap(keyRangeTasks)
     }
     tasks.toArray
   }
+
+  // the table as it is, a Distributed table through its engine
+  private def wholeTableTask: ClickHouseInputPartition =
+    ClickHouseInputPartition(scanJob.tableSpec, None, scanJob.node)
+
+  // TODO pickup preferred
+  private def partitionTask(partition: TablePartition): ClickHouseInputPartition = {
+    val filter = partition.filterExpr(scanJob.readOptions.splitByPartitionId)
+    ClickHouseInputPartition(partition.table, filter, partition.nodes)
+  }
+
+  // a task per key range of the table, or one for the whole of it when it is not split
+  private def keyRangeTasks(keyRanges: TableKeyRanges): Seq[ClickHouseInputPartition] =
+    keyRanges.filterExprs.map(filter => ClickHouseInputPartition(keyRanges.table, filter, keyRanges.nodes))
 
   private def logSplit(split: TaskSplit): Unit =
     TaskSplit.describe(split, s"${scanJob.tableSpec.database}.${scanJob.tableSpec.name}").foreach {

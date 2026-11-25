@@ -16,7 +16,6 @@ package com.clickhouse.spark.read
 
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primaryindex.{LimitedToOneTask, NotSplittable, TableKeyRanges}
-import com.clickhouse.spark.spec.{DistributedEngineSpec, TableEngineSpec}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 
 /** How a read is split into tasks. Every task's table, nodes and filter follow from it alone. */
@@ -66,39 +65,18 @@ object TaskSplit {
 
   import OneTaskReason._
 
+  /** One task per listed partition, or one task when at most one is listed. */
+  def byPartition(partitions: Seq[TablePartition]): TaskSplit =
+    if (partitions.size <= 1) OneTask(SinglePartition) else PartitionSplit(partitions)
+
   /**
-   * Decides the split for the configured `strategy`. Each strategy falls back to one task on its own, never to
-   * another split, and says why. `partitions` and `primaryKeyRanges` query ClickHouse, so they are by-name and only
-   * evaluated when their strategy gets that far. `primaryKeyRanges` holds the table read, or every shard's local table
-   * for a Distributed table.
+   * One task per key range of every table in `tableKeyRanges`: the table read, or every shard's local table for a
+   * Distributed table. One task when the only table is not split.
    */
-  def resolve(
-    strategy: TaskSplitStrategy,
-    globalAggregatePushed: Boolean,
-    primaryIndexSplitMaxParallelism: Option[Int],
-    engine: TableEngineSpec,
-    convertDistributedToLocal: Boolean,
-    partitions: => Seq[TablePartition],
-    primaryKeyRanges: => Seq[TableKeyRanges]
-  ): TaskSplit = {
-    val distributed = engine.isInstanceOf[DistributedEngineSpec]
-    strategy match {
-      case TaskSplitStrategy.OneTask => OneTask(Chosen)
-      case _ if globalAggregatePushed => OneTask(GlobalAggregate)
-      case TaskSplitStrategy.Partition if distributed && !convertDistributedToLocal => OneTask(DistributedPartitions)
-      case TaskSplitStrategy.Partition =>
-        val listed = partitions
-        if (listed.size <= 1) OneTask(SinglePartition) else PartitionSplit(listed)
-      case TaskSplitStrategy.PrimaryIndex if primaryIndexSplitMaxParallelism.contains(1) =>
-        OneTask(MaxParallelismOne)
-      case TaskSplitStrategy.PrimaryIndex if distributed && !convertDistributedToLocal => OneTask(DistributedIndex)
-      case TaskSplitStrategy.PrimaryIndex =>
-        primaryKeyRanges match {
-          case Seq(TableKeyRanges(_, _, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why))
-          case Seq(TableKeyRanges(_, _, Left(LimitedToOneTask))) => OneTask(MaxParallelismOne)
-          case tableKeyRanges => PrimaryIndexSplit(tableKeyRanges)
-        }
-    }
+  def byPrimaryIndex(tableKeyRanges: Seq[TableKeyRanges]): TaskSplit = tableKeyRanges match {
+    case Seq(TableKeyRanges(_, _, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why))
+    case Seq(TableKeyRanges(_, _, Left(LimitedToOneTask))) => OneTask(MaxParallelismOne)
+    case _ => PrimaryIndexSplit(tableKeyRanges)
   }
 
   /** A line to log about how a read is split. */

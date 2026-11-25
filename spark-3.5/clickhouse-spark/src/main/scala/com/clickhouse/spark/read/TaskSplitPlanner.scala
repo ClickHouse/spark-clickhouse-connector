@@ -16,6 +16,8 @@ package com.clickhouse.spark.read
 
 import com.clickhouse.spark.{ClickHouseHelper, Utils}
 import com.clickhouse.spark.client.NodeClient
+import com.clickhouse.spark.read.TaskSplit.OneTask
+import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primaryindex.{
   LimitedToOneTask,
@@ -25,7 +27,7 @@ import com.clickhouse.spark.read.split.primaryindex.{
 }
 import com.clickhouse.spark.spec.{DistributedEngineSpec, Nodes, TableSpec}
 
-/** Resolves the split of a read on the driver, querying ClickHouse for what its strategy needs. */
+/** Plans the split of a read on the driver, querying ClickHouse only for what its strategy needs. */
 private[read] class TaskSplitPlanner(
   scanJob: ScanJobDescription,
   tableColumns: Map[String, String], // every column with its ClickHouse type
@@ -34,15 +36,26 @@ private[read] class TaskSplitPlanner(
 
   private val queryTimeoutMs: Long = scanJob.readOptions.clientQueryTimeout
 
-  def plan(): TaskSplit = TaskSplit.resolve(
-    strategy = scanJob.readOptions.taskSplitStrategy,
-    globalAggregatePushed = scanJob.globalAggregatePushed,
-    primaryIndexSplitMaxParallelism = scanJob.readOptions.primaryIndexSplitMaxParallelism,
-    engine = scanJob.tableEngineSpec,
-    convertDistributedToLocal = scanJob.readOptions.convertDistributedToLocal,
-    partitions = listPartitions(),
-    primaryKeyRanges = planPrimaryKeyRanges()
-  )
+  // read through its engine, a Distributed table shows neither its partitions nor a primary index
+  private val readThroughDistributedEngine: Boolean =
+    scanJob.tableEngineSpec.isInstanceOf[DistributedEngineSpec] && !scanJob.readOptions.convertDistributedToLocal
+
+  /** Each strategy falls back to one task on its own, never to another split, and says why. */
+  def plan(): TaskSplit = scanJob.readOptions.taskSplitStrategy match {
+    case TaskSplitStrategy.OneTask => OneTask(Chosen)
+    case _ if scanJob.globalAggregatePushed => OneTask(GlobalAggregate)
+    case TaskSplitStrategy.Partition => planPartitionSplit()
+    case TaskSplitStrategy.PrimaryIndex => planPrimaryIndexSplit()
+  }
+
+  private def planPartitionSplit(): TaskSplit =
+    if (readThroughDistributedEngine) OneTask(DistributedPartitions)
+    else TaskSplit.byPartition(listPartitions())
+
+  private def planPrimaryIndexSplit(): TaskSplit =
+    if (scanJob.readOptions.primaryIndexSplitMaxParallelism.contains(1)) OneTask(MaxParallelismOne)
+    else if (readThroughDistributedEngine) OneTask(DistributedIndex)
+    else TaskSplit.byPrimaryIndex(planPrimaryKeyRanges())
 
   // a table a split reads, on `nodes`
   private case class SplitTable(table: TableSpec, nodes: Nodes)

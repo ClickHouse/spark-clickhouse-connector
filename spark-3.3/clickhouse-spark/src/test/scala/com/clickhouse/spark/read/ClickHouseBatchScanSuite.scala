@@ -18,7 +18,8 @@ import com.clickhouse.spark.Log4j2CaptureHelper
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.ClickHouseTable
 import com.clickhouse.spark.expr.PushedFilter
-import com.clickhouse.spark.read.TaskSplit.OneTaskReason.DistributedIndex
+import com.clickhouse.spark.read.TaskSplit.OneTask
+import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.spec.{
   ClusterSpec,
   DistributedEngineSpec,
@@ -38,6 +39,7 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM,
   READ_TASK_SPLIT_STRATEGY,
   TASK_SPLIT_STRATEGY_ONE_TASK,
+  TASK_SPLIT_STRATEGY_PARTITION,
   TASK_SPLIT_STRATEGY_PRIMARY_INDEX
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
@@ -78,6 +80,31 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
         captureWarnings(classOf[ClickHouseBatchScan].getName)(batchScan(job).inputPartitions)
       assert(partitions.length === 1 && warnings.isEmpty)
     }
+  }
+
+  test("a read that needs no split is one task for its strategy's reason, without querying ClickHouse") {
+    def split(job: ScanJobDescription): TaskSplit = batchScan(job).taskSplit
+    def globalAggregate(job: ScanJobDescription): ScanJobDescription = job.copy(pushedGroupBy = Some(Nil))
+
+    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK)) === OneTask(Chosen))
+    assert(split(globalAggregate(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK))) === OneTask(Chosen))
+    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK, maxParallelism = 1)) === OneTask(Chosen))
+
+    Seq(TASK_SPLIT_STRATEGY_PRIMARY_INDEX, TASK_SPLIT_STRATEGY_PARTITION).foreach { strategy =>
+      assert(split(globalAggregate(scanJob(strategy))) === OneTask(GlobalAggregate))
+      assert(split(globalAggregate(scanJob(strategy, shards = 2))) === OneTask(GlobalAggregate))
+      assert(split(globalAggregate(scanJob(strategy, maxParallelism = 1))) === OneTask(GlobalAggregate))
+    }
+
+    // maxParallelism 1 is one task under primaryIndexSplit only
+    assert(split(scanJob(maxParallelism = 1)) === OneTask(MaxParallelismOne))
+    assert(split(scanJob(shards = 2, maxParallelism = 1)) === OneTask(MaxParallelismOne))
+    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_PARTITION, maxParallelism = 1))
+      === OneTask(DistributedPartitions))
+
+    // a Distributed table without convertLocal
+    assert(split(scanJob()) === OneTask(DistributedIndex))
+    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_PARTITION)) === OneTask(DistributedPartitions))
   }
 
   test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {
