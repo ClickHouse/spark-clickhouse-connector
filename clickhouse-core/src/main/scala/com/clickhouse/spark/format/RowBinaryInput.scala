@@ -14,13 +14,16 @@
 
 package com.clickhouse.spark.format
 
-import com.clickhouse.client.api.internal.ClickHouseLZ4InputStream
+import com.clickhouse.client.api.ClientConfigProperties
+import com.clickhouse.client.api.internal.CompressedBlockInputStream
+import com.clickhouse.client.api.query.QuerySettings
 import com.clickhouse.data.ClickHouseColumn
 
 import java.io.InputStream
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets
-import java.util.Arrays
+import java.util.{Arrays, Collections, TimeZone}
+import scala.util.Try
 import scala.util.control.NonFatal
 
 /**
@@ -37,9 +40,9 @@ final class RowBinaryInput(in: InputStream, chunkSize: Int = RowBinaryInput.Chun
   private var markPos = 0
   private var eof = false
   private var failure: Throwable = _
-  // client-v2's LZ4 stream fills a read from as many blocks as it needs, losing the copied bytes if one fails
+  // client-v2's compressed stream fills a read from as many blocks as it needs, losing the copied bytes if one fails
   private val lz4 = in match {
-    case stream: ClickHouseLZ4InputStream => stream
+    case stream: CompressedBlockInputStream => stream
     case _ => null
   }
   private var lz4Left = 0
@@ -94,7 +97,7 @@ final class RowBinaryInput(in: InputStream, chunkSize: Int = RowBinaryInput.Chun
     v
   }
 
-  /** Same result as client-v2's `readVarInt`: up to 10 bytes accumulated into an Int. */
+  /** Same result as client-v2's `readVarInt`; throws [[Unreadable]] where it throws: over 5 bytes or past an Int. */
   def readVarInt(): Int = {
     if (pos < limit && buf(pos) >= 0) {
       val b = buf(pos)
@@ -103,13 +106,14 @@ final class RowBinaryInput(in: InputStream, chunkSize: Int = RowBinaryInput.Chun
     }
     var value = 0
     var i = 0
-    while (i < 10) {
+    while (i < 5) {
       val b = readByte()
+      if (i == 4 && (b & 0xf8) != 0) throw Unreadable
       value |= (b & 0x7f) << (7 * i)
       if ((b & 0x80) == 0) return value
       i += 1
     }
-    value
+    throw Unreadable
   }
 
   /** Same result as client-v2's `readString`; throws [[Unreadable]] for a negative length. */
@@ -216,6 +220,15 @@ object RowBinaryInput {
 
   /** The rest of the current row can't be read here: the stream ended or failed, or a value needs client-v2. */
   object Unreadable extends RuntimeException(null, null, false, false)
+
+  /** Whether client-v2's `AbstractBinaryFormatReader` finds a time zone; it throws without one. */
+  def hasClientTimeZone(settings: QuerySettings): Boolean = Try {
+    val all =
+      if (settings == null) Collections.emptyMap[String, AnyRef]() else settings.getAllSettings
+    val useServerTimeZone = all.get(ClientConfigProperties.USE_SERVER_TIMEZONE.getKey).asInstanceOf[java.lang.Boolean]
+    if ((useServerTimeZone eq java.lang.Boolean.TRUE) && settings != null) settings.getServerTimeZone
+    else all.get(ClientConfigProperties.USE_TIMEZONE.getKey).asInstanceOf[TimeZone]
+  }.toOption.exists(_ != null)
 
   private def littleEndian(buf: Array[Byte]): ByteBuffer = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
 

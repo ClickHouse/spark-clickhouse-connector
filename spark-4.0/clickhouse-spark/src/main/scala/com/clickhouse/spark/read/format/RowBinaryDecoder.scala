@@ -16,7 +16,7 @@ package com.clickhouse.spark.read.format
 
 import com.clickhouse.client.api.query.QuerySettings
 import com.clickhouse.data.{ClickHouseColumn, ClickHouseDataType => CH}
-import com.clickhouse.spark.format.{RowBinaryInput, StartOfDayDates}
+import com.clickhouse.spark.format.RowBinaryInput
 import com.clickhouse.spark.format.RowBinaryInput.Unreadable
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.{BaseGenericInternalRow, GenericInternalRow, UnsafeArrayData}
@@ -28,7 +28,7 @@ import java.io.InputStream
 import java.math.{BigDecimal => JBigDecimal, BigInteger}
 import java.net.InetAddress
 import java.nio.charset.{Charset, StandardCharsets}
-import java.util.{Arrays, TimeZone, UUID}
+import java.util.{Arrays, UUID}
 import scala.collection.JavaConverters._
 
 /** Decodes RowBinaryWithNamesAndTypes into the rows client-v2 gives today, handing over to it where it can't. */
@@ -72,9 +72,8 @@ final private[format] class RowBinaryDecoder(stream: InputStream, settings: Quer
 
   private def open(): Boolean = {
     val opened = for {
-      columns <- input.readHeader(schema.length) if columns.nonEmpty
-      timeZone <- StartOfDayDates.clientTimeZone(settings)
-      built <- RowBinaryDecoder.decoders(columns, schema, timeZone)
+      columns <- input.readHeader(schema.length) if columns.nonEmpty && RowBinaryInput.hasClientTimeZone(settings)
+      built <- RowBinaryDecoder.decoders(columns, schema)
     } yield built
     opened.foreach { built =>
       decoders = built
@@ -110,16 +109,14 @@ private[format] object RowBinaryDecoder {
 
   private[format] def decoders(
     columns: Array[ClickHouseColumn],
-    schema: StructType,
-    timeZone: TimeZone
+    schema: StructType
   ): Option[Array[ValueDecoder]] = {
-    val context = new Context(timeZone)
+    val context = new Context
     val decoders = columns.indices.map(i => decoderFor(columns(i), schema.fields(i).dataType, context))
     if (decoders.forall(_.isDefined)) Some(decoders.map(_.get).toArray) else None
   }
 
-  final private class Context(timeZone: TimeZone) {
-    lazy val dates = new StartOfDayDates(timeZone.toZoneId)
+  final private class Context {
     val utf8IsDefault: Boolean = Charset.defaultCharset == StandardCharsets.UTF_8
   }
 
@@ -145,8 +142,8 @@ private[format] object RowBinaryDecoder {
       case (CH.Decimal | CH.Decimal32 | CH.Decimal64 | CH.Decimal128, d: DecimalType)
           if column.getScale == d.scale =>
         decimalDecoder(column, d)
-      case (CH.Date, DateType) => Some(new DateDecoder(context.dates))
-      case (CH.Date32, DateType) => Some(new Date32Decoder(context.dates))
+      case (CH.Date, DateType) => Some(DateDecoder)
+      case (CH.Date32, DateType) => Some(Date32Decoder)
       case (CH.DateTime | CH.DateTime32, TimestampType) => Some(DateTimeDecoder)
       case (CH.DateTime64, TimestampType) if column.getScale >= 0 && column.getScale <= 9 =>
         Some(new DateTime64Decoder(column.getScale))
@@ -339,14 +336,14 @@ private[format] object RowBinaryDecoder {
     protected def read(in: RowBinaryInput): Int = in.readIntLE()
   }
 
-  final private class DateDecoder(dates: StartOfDayDates) extends IntDecoder {
+  private object DateDecoder extends IntDecoder {
     def minBytes: Int = 2
-    protected def read(in: RowBinaryInput): Int = dates.epochDay(in.readShortLE() & 0xffff)
+    protected def read(in: RowBinaryInput): Int = in.readShortLE() & 0xffff
   }
 
-  final private class Date32Decoder(dates: StartOfDayDates) extends IntDecoder {
+  private object Date32Decoder extends IntDecoder {
     def minBytes: Int = 4
-    protected def read(in: RowBinaryInput): Int = dates.epochDay(in.readIntLE())
+    protected def read(in: RowBinaryInput): Int = in.readIntLE()
   }
 
   abstract private class LongDecoder extends ValueDecoder {

@@ -32,7 +32,7 @@ import java.math.{BigDecimal => JBigDecimal, BigInteger}
 import java.net.{Inet4Address, InetAddress}
 import java.nio.charset.StandardCharsets
 import java.time.{Instant, LocalDate, LocalDateTime, Period, ZoneId}
-import java.util.{Arrays, TimeZone, UUID}
+import java.util.{Arrays, UUID}
 import scala.collection.JavaConverters._
 import scala.collection.mutable.ArrayBuffer
 import scala.util.Random
@@ -92,15 +92,23 @@ class RowBinaryDecoderSuite extends AnyFunSuite {
       functionRegistry = StaticFunctionRegistry,
       readSchema = schema
     )
-    val partition = ClickHouseInputPartition(table, NoPartitionSpec, filterByPartitionId = false, NodeSpec("127.0.0.1"))
+    val partition = ClickHouseInputPartition(
+      table,
+      NoPartitionSpec,
+      filterByPartitionId = false,
+      NodeSpec("127.0.0.1"),
+      partitionIdRange = None
+    )
     new ClickHouseBinaryReader(scanJob, partition) {
       override lazy val resp: QueryResponse = response
     }
   }
 
+  // client-v2 numbers rows from its own reader's start and adds a timer, which differ after a hand-over
   private def describe(e: Throwable): String =
     Iterator.iterate(e)(_.getCause).takeWhile(_ != null).map(t => s"${t.getClass.getName}: ${t.getMessage}")
       .mkString(" <- ")
+      .replaceAll("""row \d+ \(time since last next call \d+\)""", "row")
 
   // Spark copies each scanned row into an UnsafeRow before asking for the next
   private def collect(schema: StructType)(read: (UnsafeProjection, ArrayBuffer[UnsafeRow]) => Unit): Outcome = {
@@ -326,7 +334,7 @@ class RowBinaryDecoderSuite extends AnyFunSuite {
     )
   }
 
-  test("Date and Date32 around 2011-12-30 in Pacific/Apia, the day it skipped") {
+  test("Date and Date32 read as the stored day, even 2011-12-30 that Pacific/Apia skipped") {
     val days = Seq("2011-12-28", "2011-12-29", "2011-12-30", "2011-12-31", "2012-01-01")
     val columns = Seq("d" -> "Date", "d32" -> "Date32", "n" -> "Nullable(Date32)")
     val rows = days.map(d => Seq(date(d), date(d), date(d))) ++ Seq(
@@ -337,8 +345,8 @@ class RowBinaryDecoderSuite extends AnyFunSuite {
     for (timeZone <- Seq(apia, "UTC", "America/Sao_Paulo")) {
       val outcome = check(columns, rows, serverTimeZone = timeZone)
       if (timeZone == apia) {
-        assert(outcome.rows(2).getInt(0) === outcome.rows(3).getInt(0))
-        assert(outcome.rows(2).getInt(1) === date("2011-12-31").toEpochDay)
+        assert(outcome.rows(2).getInt(0) === date("2011-12-30").toEpochDay)
+        assert(outcome.rows(2).getInt(1) === date("2011-12-30").toEpochDay)
       }
     }
     // the use_time_zone client option instead of the server's
@@ -601,11 +609,10 @@ class RowBinaryDecoderSuite extends AnyFunSuite {
     )
   }
 
-  test("client-v2 reads Array(Map) and Array(IPv6) itself, failing on mixed items as today") {
+  test("client-v2 reads Array(Map) and Array(IPv6) itself, failing on mixed IPs as today") {
     val columns = Seq("am" -> "Array(Map(String, Int32))", "a6" -> "Array(IPv6)")
     check(columns, Seq(Seq(Seq(Entries("a" -> 1), Entries("b" -> 2)), Seq(ip6("::1"), ip6("::2")))), handsOver = true)
-    val mixedMaps = check(columns, Seq(Seq(Seq(Entries("a" -> 1), Entries()), Seq(ip6("::1")))), handsOver = true)
-    assert(mixedMaps.error.isDefined)
+    check(columns, Seq(Seq(Seq(Entries("a" -> 1), Entries()), Seq(ip6("::1")))), handsOver = true)
     val mixedIps = check(columns, Seq(Seq(Seq.empty, Seq(ip6("::1"), ip6("::ffff:1.2.3.4")))), handsOver = true)
     assert(mixedIps.error.isDefined)
   }
@@ -665,7 +672,7 @@ class RowBinaryDecoderSuite extends AnyFunSuite {
       val outcome = assertSame(variants(truncated).take(2), schemaOf(mixedColumns), None)
       outcome.error.getOrElse(s"${outcome.rows.size} rows")
     }
-    assert(endings.exists(_.contains("Failed to read next row")))
+    assert(endings.exists(_.contains("End of stream reached")))
     assert(endings.exists(_.endsWith(" rows")))
   }
 
@@ -913,7 +920,7 @@ class RowBinaryDecoderSuite extends AnyFunSuite {
     for (chType <- types) {
       val columns = Seq("id" -> "Int32", "c" -> chType)
       val parsed = columns.map { case (name, t) => ClickHouseColumn.of(name, t) }.toArray
-      assert(RowBinaryDecoder.decoders(parsed, schemaOf(columns), TimeZone.getTimeZone("UTC")).isEmpty, chType)
+      assert(RowBinaryDecoder.decoders(parsed, schemaOf(columns)).isEmpty, chType)
     }
   }
 

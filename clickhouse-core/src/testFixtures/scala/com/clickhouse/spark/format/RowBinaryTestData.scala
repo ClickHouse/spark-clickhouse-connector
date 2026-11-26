@@ -17,13 +17,11 @@ package com.clickhouse.spark.format
 import com.clickhouse.client.api.ClientConfigProperties
 import com.clickhouse.client.api.data_formats.internal.SerializerUtils
 import com.clickhouse.client.api.http.ClickHouseHttpProto
-import com.clickhouse.client.api.internal.{ClickHouseLZ4InputStream, ClickHouseLZ4OutputStream}
+import com.clickhouse.client.api.internal.{CompressedBlockInputStream, CompressedBlockOutputStream}
 import com.clickhouse.client.api.query.{QueryResponse, QuerySettings}
 import com.clickhouse.data.{ClickHouseColumn, ClickHouseDataType, ClickHouseFormat}
 import com.clickhouse.shaded.net.jpountz.lz4.lz4.LZ4Factory
-import com.clickhouse.shaded.org.apache.hc.core5.http.ContentType
-import com.clickhouse.shaded.org.apache.hc.core5.http.io.entity.InputStreamEntity
-import com.clickhouse.shaded.org.apache.hc.core5.http.message.BasicClassicHttpResponse
+import com.clickhouse.client.api.transport.internal.TransportResponse
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, FilterInputStream, InputStream, OutputStream}
 import java.nio.charset.StandardCharsets
@@ -82,6 +80,9 @@ object RowBinaryTestData {
   private def writeValue(out: OutputStream, value: Any, column: ClickHouseColumn): Unit =
     (column.getDataType, value) match {
       case (_, Raw(bytes)) => out.write(bytes)
+      // client-v2 0.11 rejects a negative Long for UInt64; write its bits as they are
+      case (ClickHouseDataType.UInt64, l: Long) =>
+        out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(l).array())
       case (ClickHouseDataType.Array, items: Seq[_]) =>
         SerializerUtils.writeVarInt(out, items.size)
         items.foreach(write(out, _, column.getNestedColumns.get(0)))
@@ -105,14 +106,15 @@ object RowBinaryTestData {
   /** client-v2's LZ4 block framing, as ClickHouse compresses responses. */
   def lz4(bytes: Array[Byte], blockSize: Int = 1024): Array[Byte] = {
     val out = new ByteArrayOutputStream()
-    val lz4Out = new ClickHouseLZ4OutputStream(out, LZ4Factory.fastestJavaInstance().fastCompressor(), blockSize)
+    val lz4Out =
+      new CompressedBlockOutputStream.LZ4OutputStream(out, LZ4Factory.fastestJavaInstance().fastCompressor(), blockSize)
     lz4Out.write(bytes)
     lz4Out.close()
     out.toByteArray
   }
 
   def unlz4(in: InputStream): InputStream =
-    new ClickHouseLZ4InputStream(in, LZ4Factory.fastestJavaInstance().fastDecompressor(), 64 * 1024)
+    new CompressedBlockInputStream(in, LZ4Factory.fastestJavaInstance().fastDecompressor(), 64 * 1024)
 
   /** Settings as client-v2 passes them by default: dates in the server time zone. */
   val clientDefaults: Map[String, AnyRef] =
@@ -130,9 +132,16 @@ object RowBinaryTestData {
     serverTimeZone: String = "UTC",
     settings: Map[String, AnyRef] = clientDefaults
   ): QueryResponse = {
-    val http = new BasicClassicHttpResponse(200)
-    http.addHeader(ClickHouseHttpProto.HEADER_TIMEZONE, serverTimeZone)
-    http.setEntity(new InputStreamEntity(stream, ContentType.APPLICATION_OCTET_STREAM))
+    val http = new TransportResponse {
+      def getDataFormat(): ClickHouseFormat = ClickHouseFormat.RowBinaryWithNamesAndTypes
+      def getSummaryJson(): String = null
+      def getQueryId(): String = null
+      def getDelegate[T](): T = null.asInstanceOf[T]
+      def getHeaders(): java.util.Map[String, String] =
+        java.util.Collections.singletonMap(ClickHouseHttpProto.HEADER_TIMEZONE, serverTimeZone)
+      def createDataInputStream(): InputStream = stream
+      def close(): Unit = stream.close()
+    }
     val querySettings = new QuerySettings()
     settings.foreach { case (k, v) => querySettings.setOption(k, v) }
     new QueryResponse(http, ClickHouseFormat.RowBinaryWithNamesAndTypes, querySettings, null)

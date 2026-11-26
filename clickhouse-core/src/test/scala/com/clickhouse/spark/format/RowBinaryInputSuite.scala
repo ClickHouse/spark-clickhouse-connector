@@ -14,7 +14,10 @@
 
 package com.clickhouse.spark.format
 
+import com.clickhouse.client.api.ClientConfigProperties
+import com.clickhouse.client.api.data_formats.RowBinaryWithNamesAndTypesFormatReader
 import com.clickhouse.client.api.data_formats.internal.BinaryStreamReader
+import com.clickhouse.client.api.query.QuerySettings
 import com.clickhouse.spark.format.RowBinaryInput.Unreadable
 import com.clickhouse.spark.format.RowBinaryTestData._
 import org.scalatest.funsuite.AnyFunSuite
@@ -22,8 +25,8 @@ import org.scalatest.funsuite.AnyFunSuite
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException, InputStream}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets
-import java.util.Arrays
-import scala.util.Random
+import java.util.{Arrays, TimeZone}
+import scala.util.{Failure, Random, Success, Try}
 
 class RowBinaryInputSuite extends AnyFunSuite {
 
@@ -60,7 +63,7 @@ class RowBinaryInputSuite extends AnyFunSuite {
     }
   }
 
-  test("varints match client-v2, including ones that overflow an Int") {
+  test("varints match client-v2, and are unreadable where it throws") {
     def leb128(value: Long): Array[Byte] = {
       val out = new ByteArrayOutputStream()
       var v = value
@@ -95,9 +98,13 @@ class RowBinaryInputSuite extends AnyFunSuite {
       val bytes = encoded ++ Array[Byte](42)
       val expected = new ByteArrayInputStream(bytes)
       val in = input(bytes, chunkSize)
-      assert(in.readVarInt() === BinaryStreamReader.readVarInt(expected), encoded.mkString(","))
-      // both consumed the same bytes
-      assert(in.readByte() === expected.read().toByte)
+      Try(BinaryStreamReader.readVarInt(expected)) match {
+        case Success(value) =>
+          assert(in.readVarInt() === value, encoded.mkString(","))
+          // both consumed the same bytes
+          assert(in.readByte() === expected.read().toByte)
+        case Failure(_) => assertThrows[Unreadable.type](in.readVarInt())
+      }
     }
   }
 
@@ -242,5 +249,39 @@ class RowBinaryInputSuite extends AnyFunSuite {
   final private class BinaryStreamReaderOver(bytes: Array[Byte]) {
     private val in = new ByteArrayInputStream(bytes)
     def readString(): String = BinaryStreamReader.readString(in)
+  }
+
+  test("client time zone: found exactly when client-v2 can create its reader") {
+    def settings(options: (String, AnyRef)*): QuerySettings = {
+      val s = new QuerySettings()
+      options.foreach { case (k, v) => s.setOption(k, v) }
+      s
+    }
+    val useServer = ClientConfigProperties.USE_SERVER_TIMEZONE.getKey
+    val useTimeZone = ClientConfigProperties.USE_TIMEZONE.getKey
+    val server = ClientConfigProperties.SERVER_TIMEZONE.getKey
+    val apia = TimeZone.getTimeZone("Pacific/Apia")
+    val tokyo = TimeZone.getTimeZone("Asia/Tokyo")
+
+    val cases = Seq(
+      settings(useServer -> java.lang.Boolean.TRUE, server -> apia, useTimeZone -> tokyo) -> true,
+      settings(useServer -> java.lang.Boolean.FALSE, server -> apia, useTimeZone -> tokyo) -> true,
+      settings(useServer -> java.lang.Boolean.TRUE) -> false,
+      settings(useServer -> java.lang.Boolean.FALSE) -> false,
+      settings(useServer -> "true", server -> apia) -> false,
+      settings(useTimeZone -> tokyo) -> true,
+      settings() -> false
+    )
+    cases.foreach { case (querySettings, expected) =>
+      assert(RowBinaryInput.hasClientTimeZone(querySettings) === expected, querySettings.getAllSettings)
+      // client-v2 fails to create its reader exactly when there is no time zone
+      val clientFails = Try(new RowBinaryWithNamesAndTypesFormatReader(
+        new ByteArrayInputStream(Array.emptyByteArray),
+        querySettings,
+        new BinaryStreamReader.DefaultByteBufferAllocator
+      )).isFailure
+      assert(clientFails === !expected, querySettings.getAllSettings)
+    }
+    assert(!RowBinaryInput.hasClientTimeZone(null))
   }
 }

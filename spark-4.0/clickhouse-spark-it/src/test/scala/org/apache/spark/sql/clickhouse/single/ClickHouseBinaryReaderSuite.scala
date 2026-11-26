@@ -76,7 +76,7 @@ abstract class ClickHouseBinaryReaderSuite extends ClickHouseReaderTestBase {
     }
   }
 
-  test("binary: Date and Date32 read in the server time zone, where 2011-12-30 in Pacific/Apia is 12-31") {
+  test("binary: Date and Date32 read as stored, even 2011-12-30 in Pacific/Apia") {
     withKVTable("test_db", "test_date_apia", valueColDef = "Tuple(d Date, d32 Date32)") { (db, tbl) =>
       runClickHouseSQL(
         s"""INSERT INTO $db.$tbl VALUES
@@ -91,7 +91,7 @@ abstract class ClickHouseBinaryReaderSuite extends ClickHouseReaderTestBase {
           .collect().map(r => (r.getString(0), r.getString(1))).toSeq
       assert(read("clickhouse_apia") === Seq(
         ("2011-12-29", "2011-12-29"),
-        ("2011-12-31", "2011-12-31"),
+        ("2011-12-30", "2011-12-30"),
         ("2011-12-31", "2011-12-31"),
         ("1970-01-01", "1900-01-01")
       ))
