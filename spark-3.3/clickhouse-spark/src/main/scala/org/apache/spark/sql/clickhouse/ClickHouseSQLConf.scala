@@ -163,7 +163,7 @@ object ClickHouseSQLConf {
         s"`${READ_DISTRIBUTED_CONVERT_LOCAL.key}`: every shard's local table is split on its own, and a shard " +
         "that can't be split is read in one input partition. Without it the table is read in one input partition " +
         "through the Distributed engine.")
-      .version("0.10.3")
+      .version("0.11.2")
       .stringConf
       .transform(v => TASK_SPLIT_STRATEGIES.find(_.equalsIgnoreCase(v)).getOrElse(v))
       .checkValues(TASK_SPLIT_STRATEGIES.toSet)
@@ -177,7 +177,7 @@ object ClickHouseSQLConf {
         "total exceeds it only when there are more shards than that. A value of 1 reads " +
         "the table in one input partition, a Distributed table through its engine. " +
         "Not set by default: no limit.")
-      .version("0.10.3")
+      .version("0.11.2")
       .intConf
       .checkValue(_ > 0, "`spark.clickhouse.read.primaryIndexSplit.maxParallelism` should be positive.")
       .createOptional
@@ -191,7 +191,7 @@ object ClickHouseSQLConf {
         "Distributed table read by shard is sized shard by shard, the least divided equally among the shards. " +
         "An input partition holds more rows than this when the maximum is reached, when the table can't be split, " +
         "or when one key value does.")
-      .version("0.10.3")
+      .version("0.11.2")
       .longConf
       .checkValue(_ > 0, "`spark.clickhouse.read.primaryIndexSplit.targetRowsPerTask` should be positive.")
       .createWithDefault(4000000L)
