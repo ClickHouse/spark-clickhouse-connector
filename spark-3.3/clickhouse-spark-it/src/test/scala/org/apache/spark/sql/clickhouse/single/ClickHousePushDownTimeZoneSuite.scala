@@ -16,11 +16,10 @@ package org.apache.spark.sql.clickhouse.single
 
 import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
 import org.apache.spark.SparkConf
-import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.functions.expr
 import org.scalatest.tags.Cloud
 
-import java.util.{TimeZone, UUID}
+import java.util.TimeZone
 
 @Cloud
 class ClickHouseCloudPushDownTimeZoneSuite extends ClickHousePushDownTimeZoneSuite with ClickHouseCloudMixIn
@@ -75,20 +74,6 @@ abstract class ClickHousePushDownTimeZoneSuite extends SparkClickHouseSingleTest
       }
   }
 
-  /** Counts `df` with its read tagged, and returns the count plus the SQL ClickHouse received for it. */
-  private def countWithPushedSql(df: => DataFrame): (Long, Seq[String]) = {
-    val tag = UUID.randomUUID().toString
-    var count = 0L
-    withSQLConf(READ_SETTINGS_KEY -> readSettingsWith(s"log_comment='$tag'")) { count = df.count() }
-    runClickHouseSQL(if (isCloud) "SYSTEM FLUSH LOGS ON CLUSTER 'default'" else "SYSTEM FLUSH LOGS").collect()
-    val queryLog = if (isCloud) "clusterAllReplicas('default', system, query_log)" else "system.query_log"
-    val queries = runClickHouseSQL(
-      s"SELECT DISTINCT query FROM $queryLog WHERE type = 'QueryFinish' AND log_comment = '$tag'"
-    ).collect().map(_.getString(0)).filter(_.contains("WHERE")).toSeq
-      .map(_.replace("\\n", " ").replaceAll("\\s+", " "))
-    (count, queries)
-  }
-
   private def assertPushedMatchesSpark(
     db: String,
     tbl: String,
@@ -100,7 +85,9 @@ abstract class ClickHousePushDownTimeZoneSuite extends SparkClickHouseSingleTest
     Seq("false", "true").foreach { java8Api =>
       withSQLConf("spark.sql.datetime.java8API.enabled" -> java8Api) {
         // through the connector: a filter that compiles is pushed to ClickHouse and not re-checked by Spark
-        val (viaConnector, sql) = countWithPushedSql(spark.table(s"`$db`.`$tbl`").filter(condition))
+        val df = spark.table(s"`$db`.`$tbl`").filter(condition)
+        val sql = scanQueries(df)
+        val viaConnector = df.count()
         info(s"java8API=$java8Api connector=$viaConnector SQL: ${sql.mkString(" | ")}")
         // the same predicate on an expression Spark cannot push, so Spark evaluates it
         lazy val inSpark =
