@@ -151,6 +151,88 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
     }
   }
 
+  test("a DateTime key in a zone other than UTC is cut on, every row read once") {
+    // 9000 rows a minute apart from 2024-01-01 00:00:00 UTC, in a column zoned to Tokyo
+    val db = if (useSuiteLevelDatabase) testDatabaseName else "db_pk_split"
+    val tbl = s"tbl_pk_split_tokyo_${System.nanoTime()}"
+    try {
+      if (!useSuiteLevelDatabase) runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+      runClickHouseSQL(
+        s"""CREATE TABLE `$db`.`$tbl` (ts DateTime('Asia/Tokyo'), id UInt64) ENGINE = MergeTree()
+           |ORDER BY ts SETTINGS index_granularity = $granule
+           |""".stripMargin
+      )
+      runClickHouseSQL(
+        s"INSERT INTO `$db`.`$tbl` SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number " +
+          s"FROM numbers($rows)"
+      )
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
+        // the last 54 hours
+        val df = spark.table(s"`$db`.`$tbl`").filter("ts >= timestamp'2024-01-05 00:00:00Z'")
+        eventuallyOnCloud {
+          assert(inputPartitions(df).forall(_.filterExpr.exists(_.startsWith("(`ts` "))))
+          val perTask = rowsPerTask(df, 4)
+          perTask.foreach(n => assert(math.abs(n - perTask.sum / 4) <= granule, perTask))
+        }
+        checkAnswer(df.select("id"), (96 * 60 until rows).map(id => Row(id.toLong)))
+        checkAnswer(spark.table(s"`$db`.`$tbl`").select("id"), (0 until rows).map(id => Row(id.toLong)))
+      }
+    } finally
+      if (useSuiteLevelDatabase) dropTableWithRetry(db, tbl)
+      else runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$tbl`")
+  }
+
+  test("ranges cut over parts whose keys overlap read every row once") {
+    // three parts of interleaved ids, kept apart by allowing no merge
+    withTable(
+      "db_pk_split",
+      "tbl_pk_split_parts",
+      StructType(Seq(StructField("id", LongType, nullable = false))),
+      extraProperties = Map(
+        "settings.index_granularity" -> granule.toString,
+        "settings.max_bytes_to_merge_at_max_space_in_pool" -> "1"
+      )
+    ) { (db, tbl) =>
+      (0 until 3).foreach { k =>
+        runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number * 3 + $k FROM numbers(${rows / 3})")
+      }
+      val parts = spark.sql(
+        s"SELECT count(*) FROM system.parts WHERE active = 1 AND database = '$db' AND table = '$tbl'"
+      ).head().getLong(0)
+      assert(parts === 3)
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
+        val df = spark.table(s"$db.$tbl")
+        eventuallyOnCloud {
+          val perTask = rowsPerTask(df, 4)
+          perTask.foreach(n => assert(math.abs(n - rows / 4) <= 3 * granule, perTask))
+        }
+        checkAnswer(df, (0 until rows).map(id => Row(id.toLong)))
+      }
+    }
+  }
+
+  test("a filter that keeps no rows is one task under byPrimaryKey") {
+    withIdTable(partitions = 1) { (db, tbl) =>
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
+        val df = spark.table(s"$db.$tbl").filter(s"id >= $rows")
+        assert(inputPartitions(df).map(_.filterExpr) === Seq(None))
+        assert(rowsPerTask(df, 1) === Seq(0))
+        checkAnswer(df, Seq.empty)
+      }
+    }
+  }
+
+  test("a read whose rows fit parallelismByTargetRows is one task") {
+    withIdTable(partitions = 1) { (db, tbl) =>
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key -> (rows * 2).toString) {
+        val df = spark.table(s"$db.$tbl")
+        assert(inputPartitions(df).map(_.filterExpr) === Seq(None))
+        assert(rowsPerTask(df, 1) === Seq(rows))
+        checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
+      }
+    }
+  }
+
   test("a read falls back to one task when the primary key can't be split on") {
     // NaN falls outside every range, so a Float64 key is never split on
     withTable(
