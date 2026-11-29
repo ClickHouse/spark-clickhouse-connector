@@ -14,10 +14,11 @@
 
 package com.clickhouse.spark.read
 
+import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.func.FunctionRegistry
+import com.clickhouse.spark.spec.{ClusterSpec, NodeSpec, TableEngineSpec, TableSpec}
 import org.apache.spark.sql.clickhouse.ReadOptions
 import org.apache.spark.sql.types.StructType
-import com.clickhouse.spark.spec._
 
 import java.time.ZoneId
 
@@ -33,21 +34,16 @@ case class ScanJobDescription(
   functionRegistry: FunctionRegistry,
   // Below fields will be constructed in ScanBuilder.
   readSchema: StructType = new StructType,
-  // We should pass compiled ClickHouse SQL snippets(or ClickHouse SQL AST data structure) instead of Spark Expression
-  // into Scan tasks because the check happens in planing phase on driver side.
-  filtersExpr: String = "1=1",
+  // Pushed down as compiled ClickHouse SQL: the executors can't translate Spark expressions.
+  filters: Seq[PushedFilter] = Nil,
   groupByClause: Option[String] = None,
   orderByClause: Option[String] = None,
   limit: Option[Int] = None
 ) {
 
-  def database: String = tableEngineSpec match {
-    case dist: DistributedEngineSpec if readOptions.convertDistributedToLocal => dist.local_db
-    case _ => tableSpec.database
-  }
-
-  def table: String = tableEngineSpec match {
-    case dist: DistributedEngineSpec if readOptions.convertDistributedToLocal => dist.local_table
-    case _ => tableSpec.name
+  /** The WHERE clause of a task: its own filter and the pushed filters, empty without any. */
+  def whereClause(taskFilter: Option[String]): String = {
+    val conditions = taskFilter.toSeq ++ filters.map(_.sql)
+    if (conditions.isEmpty) "" else conditions.map(c => s"($c)").mkString("WHERE ", " AND ", "")
   }
 }

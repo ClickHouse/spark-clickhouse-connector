@@ -17,14 +17,15 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.Log4j2CaptureHelper
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.ClickHouseTable
+import com.clickhouse.spark.exception.CHClientException
+import com.clickhouse.spark.expr.PushedFilter
+import com.clickhouse.spark.read.TaskSplit.OneTask
+import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.spec.{
   ClusterSpec,
   DistributedEngineSpec,
   MergeTreeEngineSpec,
-  NoPartitionSpec,
   NodeSpec,
-  PartitionIdRange,
-  PartitionSpec,
   ReplicaSpec,
   ShardSpec,
   TableEngineSpec,
@@ -32,82 +33,84 @@ import com.clickhouse.spark.spec.{
 }
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
-  READ_DISTRIBUTED_USE_CLUSTER_NODES
+  READ_DISTRIBUTED_USE_CLUSTER_NODES,
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
+  READ_SPLIT_STRATEGY,
+  SPLIT_STRATEGY_BY_PARTITION,
+  SPLIT_STRATEGY_BY_PRIMARY_KEY,
+  SPLIT_STRATEGY_NONE
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
-import org.scalatest.concurrent.TimeLimits
 import org.scalatest.funsuite.AnyFunSuite
-import org.scalatest.time.SpanSugar._
 
 import java.time.{LocalDateTime, ZoneId}
 
-class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with TimeLimits {
+class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
 
-  test("planning a single input partition warns about read performance") {
-    val scan = new ClickHouseBatchScan(scanJob(), UserAnalyticsFactory.createCapture())
-    val (partitions, warnings) =
-      captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
-    assert(partitions.length === 1)
-    assert(warnings.exists(_.contains("Reading db.dist as a single partition")))
-    assert(partitions.head.partFilterExpr === "1=1")
-  }
-
-  private val node = NodeSpec("127.0.0.1")
-  private def ps(id: String): PartitionSpec = PartitionSpec(id, id, 1, 1)
-  private def plan(ids: Seq[String], split: Boolean = true): Seq[ClickHouseInputPartition] =
-    ClickHouseInputPartition.plan(tableSpec(), ids.map(ps), split, node)
-
-  test("splitByPartitionId plans _partition_id ranges between sorted distinct listed ids") {
-    // listed out of id order with a duplicate: String order puts "10" before "3"
-    val parts = plan(Seq("3", "1", "10", "1"))
-    assert(parts.map(_.partFilterExpr) === Seq(
-      "_partition_id < '10'",
-      "_partition_id >= '10' AND _partition_id < '3'",
-      "_partition_id >= '3'"
+  test("a read that falls back to one task warns about read performance, saying why") {
+    // without convertLocal, byPrimaryKey has no index across the shards of a Distributed table
+    val scan = batchScan(scanJob())
+    val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
+    assert(partitions.toSeq.map(_.filterExpr) === Seq(None))
+    assert(warnings === Seq(
+      "Reading db.dist as one task, which may impact read performance: " + DistributedIndex.message
     ))
-    assert(parts.map(_.partition.partition_id) === Seq("1", "10", "3"))
-    assert(parts.forall(_.filterByPartitionId))
-    // each task reads the range that contains its listed partition
-    assert(parts.forall(p => p.partitionIdRange.exists(_.contains(p.partition.partition_id))))
   }
 
-  test("a single listed partition id plans one task whose range is the whole table") {
-    val parts = plan(Seq("202105"))
-    assert(parts.map(_.partitionIdRange) === Seq(Some(PartitionIdRange(None, None))))
-    assert(parts.map(_.partFilterExpr) === Seq("1=1"))
+  test("a Distributed table with more shards than tasks is read in one task per shard, not warned about") {
+    // a shard left with one task is not planned, so no I/O
+    val scan = batchScan(scanJob(shards = 4, tasks = Some(2)))
+    val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
+    assert(partitions.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(4)(("local", None)))
+    assert(partitions.toSeq.map(_.candidateNodes.nodes.head.host) === (1 to 4).map(n => s"10.0.0.$n"))
+    assert(warnings.isEmpty)
+    // neither setting set: three tasks per core of the default parallelism of 2, six for eight shards
+    val byDefault = batchScan(scanJob(shards = 8, tasks = None)).inputPartitions
+    assert(byDefault.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(8)(("local", None)))
   }
 
-  test("a task given no range reads exactly its listed partition id") {
-    val part =
-      ClickHouseInputPartition(tableSpec(), ps("a'b"), filterByPartitionId = true, node, partitionIdRange = None)
-    assert(part.partFilterExpr === "_partition_id = 'a''b'")
+  test("a read set to both parallelismFixed and parallelismByTargetRows fails, naming both settings") {
+    val error = intercept[CHClientException](batchScan(scanJob(tasks = Some(4), rowsPerTask = Some(1000))).taskSplit)
+    assert(error.getMessage.contains(
+      s"Set either ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key} or ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key}, not both"
+    ))
   }
 
-  test("planning many partitions stays fast") {
-    // indexing a List per task made this quadratic: billions of steps for 200k partitions. Takes well under a
-    // second; the limit fails a regression once the slow planning returns, instead of only slowing the build.
-    val ids = (0 until 200000).map(i => f"$i%08d")
-    val parts = failAfter(15.seconds)(plan(ids.reverse))
-    assert(parts.length === ids.length)
-    assert(parts(100000).partFilterExpr === "_partition_id >= '00100000' AND _partition_id < '00100001'")
-  }
-
-  test("without splitByPartitionId every listed spec filters on the partition key as before") {
-    val parts = ClickHouseInputPartition.plan(
-      tableSpec().copy(partition_key = "m"),
-      Seq(ps("1"), ps("2"), ps("2")),
-      splitByPartitionId = false,
-      node
-    )
-    assert(parts.map(_.partFilterExpr) === Seq("m = 1", "m = 2", "m = 2"))
-    assert(parts.forall(_.partitionIdRange.isEmpty))
-  }
-
-  test("an unpartitioned or empty table plans one task reading the whole table") {
-    Seq(true, false).foreach { split =>
-      val parts = ClickHouseInputPartition.plan(tableSpec(), Seq(NoPartitionSpec), split, node)
-      assert(parts.map(_.partFilterExpr) === Seq("1=1"), s"splitByPartitionId=$split")
+  test("a one task read that was asked for is not warned about") {
+    Seq(
+      scanJob(strategy = SPLIT_STRATEGY_NONE),
+      scanJob(tasks = Some(1))
+    ).foreach { job =>
+      val (partitions, warnings) =
+        captureWarnings(classOf[ClickHouseBatchScan].getName)(batchScan(job).inputPartitions)
+      assert(partitions.length === 1 && warnings.isEmpty)
     }
+  }
+
+  test("a read that needs no split is one task for its strategy's reason, without querying ClickHouse") {
+    def split(job: ScanJobDescription): TaskSplit = batchScan(job).taskSplit
+
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE)) === OneTask(Chosen))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE, tasks = Some(1))) === OneTask(Chosen))
+
+    // tasks 1 is one task under byPrimaryKey only
+    assert(split(scanJob(tasks = Some(1))) === OneTask(TasksOne))
+    assert(split(scanJob(shards = 2, tasks = Some(1))) === OneTask(TasksOne))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION, tasks = Some(1))) === OneTask(DistributedPartitions))
+
+    // a Distributed table without convertLocal
+    assert(split(scanJob()) === OneTask(DistributedIndex))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION)) === OneTask(DistributedPartitions))
+  }
+
+  test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {
+    val filters = Seq(PushedFilter.Compare("id", PushedFilter.Op.Gt, "1"), PushedFilter.Other("a OR b", Set("a", "b")))
+    val filtered = scanJob().copy(filters = filters)
+    assert(filtered.whereClause(Some("p = 1")) === "WHERE (p = 1) AND (`id` > 1) AND (a OR b)")
+    assert(filtered.whereClause(None) === "WHERE (`id` > 1) AND (a OR b)")
+    assert(scanJob().whereClause(Some("p = 1")) === "WHERE (p = 1)")
+    assert(scanJob().whereClause(None) === "")
   }
 
   test("table identity ignores volatile runtime statistics") {
@@ -212,11 +215,23 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
     lifetime_bytes = None
   )
 
-  // a Distributed table scan without convertDistributedToLocal plans exactly one partition without any I/O
-  private def scanJob(): ScanJobDescription = {
+  private def batchScan(job: ScanJobDescription): ClickHouseBatchScan =
+    new ClickHouseBatchScan(job, UserAnalyticsFactory.createCapture(), tableColumns = Map.empty, defaultParallelism = 2)
+
+  // a Distributed table scan without convertDistributedToLocal plans its one task without any I/O; given `shards`,
+  // it is read by shard with convertDistributedToLocal
+  private def scanJob(
+    strategy: String = SPLIT_STRATEGY_BY_PRIMARY_KEY,
+    shards: Int = 0,
+    tasks: Option[Int] = Some(4),
+    rowsPerTask: Option[Long] = None
+  ): ScanJobDescription = {
     val readOptions = new java.util.HashMap[String, String]()
-    readOptions.put(READ_DISTRIBUTED_CONVERT_LOCAL.key, "false")
+    readOptions.put(READ_DISTRIBUTED_CONVERT_LOCAL.key, (shards > 0).toString)
     readOptions.put(READ_DISTRIBUTED_USE_CLUSTER_NODES.key, "false")
+    readOptions.put(READ_SPLIT_STRATEGY.key, strategy)
+    tasks.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, n.toString))
+    rowsPerTask.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, n.toString))
     ScanJobDescription(
       node = NodeSpec("127.0.0.1"),
       tz = ZoneId.of("UTC"),
@@ -227,8 +242,12 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
         local_db = "db",
         local_table = "local"
       ),
-      cluster = None,
-      localTableSpec = None,
+      cluster = if (shards == 0) None
+      else Some(ClusterSpec(
+        "single",
+        (1 to shards).map(n => ShardSpec(n, 1, Array(ReplicaSpec(1, NodeSpec(s"10.0.0.$n"))))).toArray
+      )),
+      localTableSpec = if (shards == 0) None else Some(tableSpec().copy(name = "local", engine = "MergeTree")),
       localTableEngineSpec = None,
       readOptions = new ReadOptions(readOptions)
     )

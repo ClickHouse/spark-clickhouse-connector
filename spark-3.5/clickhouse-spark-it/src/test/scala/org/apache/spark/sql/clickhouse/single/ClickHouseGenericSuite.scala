@@ -600,7 +600,7 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
     ) { (db, tbl) =>
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, 20), (2, 40)")
       checkReadAfterConcurrentInsert(db, tbl, expectedRows = 7) { planned =>
-        assert(planned.map(_.partFilterExpr) === Seq("_partition_id < '40'", "_partition_id >= '40'"))
+        assert(planned.map(_.filterExpr) === Seq(Some("_partition_id < '40'"), Some("_partition_id >= '40'")))
       } {
         // below, between and above the listed ids, a NULL key, and the already listed partition 20
         runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (3, 10), (4, 30), (5, 50), (6, NULL), (7, 20)")
@@ -617,10 +617,10 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, 'a'), (2, 'b'), (3, 'c')")
       checkReadAfterConcurrentInsert(db, tbl, expectedRows = 23) { planned =>
         assert(planned.length === 3)
-        assert(
-          planned.head.partitionIdRange.exists(_.lower.isEmpty) && planned.last.partitionIdRange.exists(_.upper.isEmpty)
-        )
-        assert(planned.forall(_.filterByPartitionId))
+        // no lower bound on the first task, no upper bound on the last
+        assert(planned.head.filterExpr.exists(_.matches("_partition_id < '[^']+'")))
+        assert(planned.last.filterExpr.exists(_.matches("_partition_id >= '[^']+'")))
+        assert(planned.forall(_.filterExpr.exists(_.startsWith("_partition_id "))))
       } {
         // String partition ids are hashes, so these land anywhere between and around the listed ones
         val values = (Seq("o''k") ++ (1 to 19).map(i => s"v$i")).zipWithIndex
@@ -638,7 +638,7 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
     ) { (db, tbl) =>
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, 1)")
       checkReadAfterConcurrentInsert(db, tbl, expectedRows = 2) { planned =>
-        assert(planned.map(_.partFilterExpr) === Seq("1=1"))
+        assert(planned.map(_.filterExpr) === Seq(None))
       } {
         runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (2, 2)")
       }
