@@ -36,7 +36,7 @@ case class ScanJobDescription(
   readSchema: StructType = new StructType,
   // Pushed down as compiled ClickHouse SQL: the executors can't translate Spark expressions.
   filters: Seq[PushedFilter] = Nil,
-  pushedGroupBy: Option[Seq[String]] = None, // the GROUP BY columns of a pushed aggregation, none without GROUP BY
+  groupByClause: Option[String] = None,
   orderByClause: Option[String] = None,
   limit: Option[Int] = None
 ) {
@@ -46,9 +46,4 @@ case class ScanJobDescription(
     val conditions = taskFilter.toSeq ++ filters.map(_.sql)
     if (conditions.isEmpty) "" else conditions.map(c => s"($c)").mkString("WHERE ", " AND ", "")
   }
-
-  def groupByClause: String = pushedGroupBy.filter(_.nonEmpty).fold("")(_.mkString("GROUP BY ", ", ", ""))
-
-  // an empty task of such an aggregation returns a row of ClickHouse's defaults (not NULL) that Spark would merge in
-  def globalAggregatePushed: Boolean = pushedGroupBy.exists(_.isEmpty)
 }

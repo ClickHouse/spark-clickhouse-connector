@@ -43,7 +43,6 @@ private[read] class TaskSplitPlanner(
   /** Each strategy falls back to one task on its own, never to another split, and says why. */
   def plan(): TaskSplit = scanJob.readOptions.taskSplitStrategy match {
     case TaskSplitStrategy.OneTask => OneTask(Chosen)
-    case _ if scanJob.globalAggregatePushed => OneTask(GlobalAggregate)
     case TaskSplitStrategy.Partition => planPartitionSplit()
     case TaskSplitStrategy.PrimaryIndex => planPrimaryIndexSplit()
   }
@@ -70,7 +69,8 @@ private[read] class TaskSplitPlanner(
   // the ClickHouse partitions of every split table, listed on its first node
   private def listPartitions(): Seq[TablePartition] = splitTables.flatMap { case SplitTable(table, nodes) =>
     Utils.tryWithResource(NodeClient(nodes.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
-      queryPartitionSpec(table.database, table.name).map(TablePartition(table, nodes, _))
+      val listed = queryPartitionSpec(table.database, table.name)
+      TablePartition.plan(table, nodes, listed, byId = scanJob.readOptions.splitByPartitionId)
     }
   }
 

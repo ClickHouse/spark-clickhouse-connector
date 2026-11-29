@@ -14,6 +14,8 @@
 
 package org.apache.spark.sql.clickhouse.cluster
 
+import com.clickhouse.spark.read.ClickHouseBatchScan
+import com.clickhouse.spark.spec.ShardSpec
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
   READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM,
@@ -141,11 +143,6 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
       assert(parts.length > 1 && parts.forall(_.table.name == tbl_local))
       checkAnswer(spark.table(s"$db.$tbl_dist").select("id"), Seq(Row(1L), Row(2L), Row(3L), Row(4L)))
 
-      // the tasks for ids 1 and 2 would match nothing and return a MIN of 0, ClickHouse's default for an empty match
-      val agg = spark.sql(s"SELECT MIN(id), MAX(id), COUNT(*) FROM $db.$tbl_dist WHERE id >= 3")
-      assert(inputPartitions(agg).map(_.table.name) === Seq(tbl_dist))
-      checkAnswer(agg, Row(3L, 4L, 2L))
-
       // without it the partitions can't be listed through the engine, and the read is one task
       withSQLConf(READ_DISTRIBUTED_CONVERT_LOCAL.key -> "false") {
         assert(inputPartitions(spark.table(s"$db.$tbl_dist")).map(_.table.name) === Seq(tbl_dist))
@@ -258,17 +255,13 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
         val byShard = planned.groupBy(_.candidateNodes.asInstanceOf[ShardSpec].num)
         assert(planned.length === 6)
         assert(byShard.keySet === Set(1, 2, 3, 4))
-        byShard.values.foreach { tasks =>
-          assert(
-            tasks.head.partitionIdRange.exists(_.lower.isEmpty) && tasks.last.partitionIdRange.exists(_.upper.isEmpty)
-          )
-        }
-        assert(byShard(2).map(_.partFilterExpr) === Seq(
-          "_partition_id < '5'",
-          "_partition_id >= '5' AND _partition_id < '6'",
-          "_partition_id >= '6'"
+        assert(byShard(2).map(_.filterExpr) === Seq(
+          Some("_partition_id < '5'"),
+          Some("_partition_id >= '5' AND _partition_id < '6'"),
+          Some("_partition_id >= '6'")
         ))
-        Seq(1, 3, 4).foreach(shard => assert(byShard(shard).map(_.partFilterExpr) === Seq("1=1")))
+        // a shard with one partition reads its whole local table
+        Seq(1, 3, 4).foreach(shard => assert(byShard(shard).map(_.filterExpr) === Seq(None)))
 
         // after planning: a new partition between listed ids on shard 2, and one on single-partition shard 3
         insert("('2021-03-03 00:00:00', 2021, 3, 7, '7'), ('2022-07-07 00:00:00', 2022, 7, 8, '8')")

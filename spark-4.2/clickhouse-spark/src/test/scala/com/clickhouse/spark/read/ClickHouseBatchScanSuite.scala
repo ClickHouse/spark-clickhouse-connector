@@ -25,10 +25,7 @@ import com.clickhouse.spark.spec.{
   ClusterSpec,
   DistributedEngineSpec,
   MergeTreeEngineSpec,
-  NoPartitionSpec,
   NodeSpec,
-  PartitionIdRange,
-  PartitionSpec,
   ReplicaSpec,
   ShardSpec,
   TableEngineSpec,
@@ -44,13 +41,11 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   TASK_SPLIT_STRATEGY_PRIMARY_INDEX
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
-import org.scalatest.concurrent.TimeLimits
 import org.scalatest.funsuite.AnyFunSuite
-import org.scalatest.time.SpanSugar._
 
 import java.time.{LocalDateTime, ZoneId}
 
-class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with TimeLimits {
+class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
 
   test("a read that falls back to one task warns about read performance, saying why") {
     // without convertLocal, primaryIndexSplit has no index across the shards of a Distributed table
@@ -74,7 +69,6 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
   test("a one task read that was asked for is not warned about") {
     Seq(
       scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK),
-      scanJob().copy(pushedGroupBy = Some(Nil)),
       scanJob(maxParallelism = 1)
     ).foreach { job =>
       val (partitions, warnings) =
@@ -85,17 +79,9 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
 
   test("a read that needs no split is one task for its strategy's reason, without querying ClickHouse") {
     def split(job: ScanJobDescription): TaskSplit = batchScan(job).taskSplit
-    def globalAggregate(job: ScanJobDescription): ScanJobDescription = job.copy(pushedGroupBy = Some(Nil))
 
     assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK)) === OneTask(Chosen))
-    assert(split(globalAggregate(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK))) === OneTask(Chosen))
     assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK, maxParallelism = 1)) === OneTask(Chosen))
-
-    Seq(TASK_SPLIT_STRATEGY_PRIMARY_INDEX, TASK_SPLIT_STRATEGY_PARTITION).foreach { strategy =>
-      assert(split(globalAggregate(scanJob(strategy))) === OneTask(GlobalAggregate))
-      assert(split(globalAggregate(scanJob(strategy, shards = 2))) === OneTask(GlobalAggregate))
-      assert(split(globalAggregate(scanJob(strategy, maxParallelism = 1))) === OneTask(GlobalAggregate))
-    }
 
     // maxParallelism 1 is one task under primaryIndexSplit only
     assert(split(scanJob(maxParallelism = 1)) === OneTask(MaxParallelismOne))

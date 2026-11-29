@@ -30,7 +30,7 @@ import org.apache.spark.sql.connector.metric.CustomMetric
 import org.apache.spark.sql.connector.read._
 import org.apache.spark.sql.connector.read.partitioning.{Partitioning, UnknownPartitioning}
 import org.apache.spark.sql.sources.Filter
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
 import com.clickhouse.spark._
 import com.clickhouse.spark.telemetry.{UserAnalytics, UserAnalyticsEvents, UserAnalyticsFactory}
 import com.clickhouse.spark.expr.ExprRender
@@ -100,7 +100,9 @@ class ClickHouseScanBuilder(
     unSupported
   }
 
-  private var _pushedGroupBy: Option[Seq[String]] = None
+  private var _pushedGroupByCols: Option[Array[String]] = None
+  // GROUP BY, or HAVING count() > 0 for an aggregation without one; see pushAggregation
+  private var _groupByClause: Option[String] = None
 
   /** Array, Map and Tuple columns, whose MIN/MAX cannot be made NULL on every server; see compileAggregate. */
   private def containerColumns: Set[String] = physicalSchema.collect {
@@ -161,7 +163,8 @@ class ClickHouseScanBuilder(
           .map { case (structField, colExpr) => structField.copy(name = colExpr) }
         StructType(fields)
       }
-      _pushedGroupBy = Some(compiledGroupByCols.toList)
+      _pushedGroupByCols = Some(compiledGroupByCols)
+      _groupByClause = Some(groupByClause)
       true
     } catch {
       case NonFatal(e) =>
@@ -193,7 +196,7 @@ class ClickHouseScanBuilder(
       scanJob.copy(
         readSchema = _readSchema,
         filters = compilePushedFilters(pushedFilters.toSeq),
-        pushedGroupBy = _pushedGroupBy,
+        groupByClause = _groupByClause,
         orderByClause = _orderByClause,
         limit = _limit
       ),
@@ -202,7 +205,6 @@ class ClickHouseScanBuilder(
       defaultParallelism
     )
   }
-
 }
 
 class ClickHouseBatchScan(
@@ -239,10 +241,8 @@ class ClickHouseBatchScan(
     ClickHouseInputPartition(scanJob.tableSpec, None, scanJob.node)
 
   // TODO pickup preferred
-  private def partitionTask(partition: TablePartition): ClickHouseInputPartition = {
-    val filter = partition.filterExpr(scanJob.readOptions.splitByPartitionId)
-    ClickHouseInputPartition(partition.table, filter, partition.nodes)
-  }
+  private def partitionTask(partition: TablePartition): ClickHouseInputPartition =
+    ClickHouseInputPartition(partition.table, partition.filterExpr, partition.nodes)
 
   // a task per key range of the table, or one for the whole of it when it is not split
   private def keyRangeTasks(keyRanges: TableKeyRanges): Seq[ClickHouseInputPartition] =

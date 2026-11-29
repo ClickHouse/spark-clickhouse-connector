@@ -49,7 +49,6 @@ object TaskSplit {
     sealed abstract class Fallback(val message: String) extends OneTaskReason
 
     case object Chosen extends Intended(s"${READ_TASK_SPLIT_STRATEGY.key} is $TASK_SPLIT_STRATEGY_ONE_TASK")
-    case object GlobalAggregate extends Intended("an aggregation is pushed down without GROUP BY")
     case object MaxParallelismOne extends Intended(s"${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} is 1")
     case object RowsFitOneTask extends Intended("the primary index sizes the rows read to one task")
     case object DistributedPartitions extends Fallback(

@@ -14,19 +14,27 @@
 
 package com.clickhouse.spark.read.split.partition
 
-import com.clickhouse.spark.spec.{NoPartitionSpec, Nodes, PartitionSpec, TableSpec}
+import com.clickhouse.spark.spec.{NoPartitionSpec, Nodes, PartitionIdRange, PartitionSpec, TableSpec}
 
-/** A ClickHouse partition of `table` read in one task, from one of `nodes`. */
-case class TablePartition(table: TableSpec, nodes: Nodes, partition: PartitionSpec) {
+/**
+ * A ClickHouse partition of `table` read in one task, from one of `nodes`. With `idRange` the task reads every
+ * partition id in the range, its own among them; without one, the rows with its value of the partition key.
+ */
+case class TablePartition(
+  table: TableSpec,
+  nodes: Nodes,
+  partition: PartitionSpec,
+  idRange: Option[PartitionIdRange]
+) {
 
   /**
-   * The rows of the partition as a WHERE conjunct: by the partition id, or by the value of the partition key. None
-   * for the whole table.
+   * The rows of the task as a WHERE conjunct: by the range of partition ids, or by the value of the partition key.
+   * None for the whole table.
    */
-  def filterExpr(byId: Boolean): Option[String] = partition match {
-    case NoPartitionSpec => None
-    case PartitionSpec(_, partitionId, _, _) if byId => Some(s"_partition_id = '$partitionId'")
-    case PartitionSpec(partitionValue, _, _, _) =>
+  def filterExpr: Option[String] = (partition, idRange) match {
+    case (NoPartitionSpec, _) => None
+    case (_, Some(range)) => range.filterExpr
+    case (PartitionSpec(partitionValue, _, _, _), None) =>
       Some(s"${table.partition_key} = ${compileValue(partitionValue)}")
   }
 
@@ -37,5 +45,23 @@ case class TablePartition(table: TableSpec, nodes: Nodes, partition: PartitionSp
       case (true, false) => s"'$partitionValue'"
       // Date type column is quoted if there are multi partition columns
       case _ => s"$partitionValue"
+    }
+}
+
+object TablePartition {
+
+  /**
+   * The tasks of the partitions `system.parts` lists for `table`. By id, one per distinct id, each reading the ids
+   * from its own up to the next listed one, so that together they read every partition, listed or not. By value, or
+   * for an unpartitioned or empty table, one per listed partition.
+   */
+  def plan(table: TableSpec, nodes: Nodes, listed: Seq[PartitionSpec], byId: Boolean): Seq[TablePartition] =
+    if (!byId || listed.exists(_ eq NoPartitionSpec)) listed.map(TablePartition(table, nodes, _, idRange = None))
+    else {
+      // listed by (partition, partition_id): one per id, in the order of the ids
+      val firstById = listed.groupBy(_.partition_id).map { case (id, sameId) => id -> sameId.head }
+      PartitionIdRange.coverById(firstById.keys.toSeq).map { case (id, range) =>
+        TablePartition(table, nodes, firstById(id), Some(range))
+      }
     }
 }

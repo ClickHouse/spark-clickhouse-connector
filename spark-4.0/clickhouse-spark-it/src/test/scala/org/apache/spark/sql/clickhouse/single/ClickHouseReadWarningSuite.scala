@@ -89,7 +89,7 @@ abstract class ClickHouseReadWarningSuite extends SparkClickHouseSingleTest with
       eventuallyOnCloud {
         val (rowCount, warnings) = captureWarnings(batchScanLogger)(readRowCount(db, tbl))
         assert(rowCount === 2)
-        assert(!warnings.exists(_.contains("as a single partition")))
+        assert(!warnings.exists(_.contains("as one task")))
       }
     }
   }
@@ -123,5 +123,5 @@ abstract class ClickHouseReadWarningSuite extends SparkClickHouseSingleTest with
     spark.sql(s"SELECT key, value FROM `$db`.`$tbl` ORDER BY key").collect().toSeq
 
   private def singlePartitionWarning(db: String, tbl: String): String =
-    s"Reading $db.$tbl as a single partition"
+    s"Reading $db.$tbl as one task, which may impact read performance: system.parts lists at most one partition"
 }

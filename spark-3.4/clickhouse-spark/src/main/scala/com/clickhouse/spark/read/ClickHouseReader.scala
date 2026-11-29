@@ -53,13 +53,13 @@ abstract class ClickHouseReader[Record](
         "1" // for case like COUNT(*) which prunes all columns
       } else {
         readSchema.map {
-          field => if (scanJob.pushedGroupBy.isDefined) field.name else s"`${field.name}`"
+          field => if (scanJob.groupByClause.isDefined) field.name else s"`${field.name}`"
         }.mkString(", ")
       }
     s"""SELECT $selectItems
        |FROM `$database`.`$table`
        |${scanJob.whereClause(part.filterExpr)}
-       |${scanJob.groupByClause}
+       |${scanJob.groupByClause.getOrElse("")}
        |${scanJob.orderByClause.getOrElse("")}
        |${scanJob.limit.map(n => s"LIMIT $n").getOrElse("")}
        |${readSettings.map(settings => s"SETTINGS $settings").getOrElse("")}

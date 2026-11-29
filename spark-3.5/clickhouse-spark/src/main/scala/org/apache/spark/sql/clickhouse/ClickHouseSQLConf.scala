@@ -158,9 +158,8 @@ object ClickHouseSQLConf {
         s"`$TASK_SPLIT_STRATEGY_ONE_TASK` reads the whole table in one input partition. " +
         s"`$TASK_SPLIT_STRATEGY_PRIMARY_INDEX` falls " +
         s"back to `$TASK_SPLIT_STRATEGY_ONE_TASK` on ClickHouse before 24.2 and when the primary key does not start " +
-        "with an integer, date, date time, string or UUID column or expression. Aggregations pushed down without " +
-        s"GROUP BY are always read as `$TASK_SPLIT_STRATEGY_ONE_TASK`. A Distributed table is split only with " +
-        s"`${READ_DISTRIBUTED_CONVERT_LOCAL.key}`: every shard's local table is split on its own, and a shard " +
+        "with an integer, date, date time, string or UUID column or expression. A Distributed table is split only " +
+        s"with `${READ_DISTRIBUTED_CONVERT_LOCAL.key}`: every shard's local table is split on its own, and a shard " +
         "that can't be split is read in one input partition. Without it the table is read in one input partition " +
         "through the Distributed engine.")
       .version("0.11.2")

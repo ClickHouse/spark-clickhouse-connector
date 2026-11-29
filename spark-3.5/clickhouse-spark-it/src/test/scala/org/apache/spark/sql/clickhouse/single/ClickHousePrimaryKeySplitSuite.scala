@@ -86,7 +86,9 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       extraProperties = Map("settings.index_granularity" -> granule.toString)
     ) { (db, tbl) =>
       runClickHouseSQL(
-        s"INSERT INTO `$db`.`$tbl` SELECT toDateTime('2024-01-01 00:00:00') + number * 60, number FROM numbers($rows)"
+        s"""INSERT INTO `$db`.`$tbl`
+           |SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number FROM numbers($rows)
+           |""".stripMargin
       )
       withPrimaryIndexSplit(READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key -> "4") {
         eventuallyOnCloud {
@@ -94,9 +96,8 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
           assert(parts.length === 4)
           assert(parts.forall(_.filterExpr.exists(_.contains("toStartOfHour(ts)"))))
         }
-        // the last 54 hours; without the filter placing the cuts, two of the four tasks would read nothing.
-        // Spark parses and the connector formats the literal in the JVM's time zone, so ClickHouse gets it unchanged.
-        val df = spark.table(s"$db.$tbl").filter("ts >= '2024-01-05 00:00:00'")
+        // the last 54 hours; without the filter placing the cuts, two of the four tasks would read nothing
+        val df = spark.table(s"$db.$tbl").filter("ts >= timestamp'2024-01-05 00:00:00Z'")
         eventuallyOnCloud {
           assert(inputPartitions(df).length === 4)
           val perTask = rowsPerTask(df)
@@ -126,14 +127,15 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         s"""INSERT INTO `$db`.`$tbl`
            |SELECT
            |  intDiv(number, $perTenant) AS tenant_id,
-           |  toDateTime('2024-01-05 00:00:00') - tenant_id * 90 * 60 + (number % $perTenant) * 60,
+           |  toDateTime('2024-01-05 00:00:00', 'UTC') - tenant_id * 90 * 60 + (number % $perTenant) * 60,
            |  number
            |FROM numbers($rows)
            |""".stripMargin
       )
       withPrimaryIndexSplit(READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key -> "4") {
         // a filter on the time only: the tenant leads every bound, the hour follows it
-        val df = spark.table(s"$db.$tbl").filter("ts >= '2024-01-05 00:00:00' AND ts < '2024-01-06 00:00:00'")
+        val df = spark.table(s"$db.$tbl")
+          .filter("ts >= timestamp'2024-01-05 00:00:00Z' AND ts < timestamp'2024-01-06 00:00:00Z'")
         eventuallyOnCloud {
           val parts = inputPartitions(df)
           assert(parts.length === 4)
@@ -185,7 +187,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       eventuallyOnCloud {
         val parts = inputPartitions(spark.table(s"$db.$tbl"))
         assert(parts.length === 3)
-        assert(parts.forall(_.filterExpr.exists(_.matches("_partition_id = '[^']+'"))))
+        assert(parts.forall(_.filterExpr.exists(_.startsWith("_partition_id "))))
       }
       checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
     }
@@ -203,7 +205,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         eventuallyOnCloud {
           val parts = inputPartitions(spark.table(s"$db.$tbl"))
           assert(parts.length === 9)
-          assert(parts.forall(_.filterExpr.exists(_.matches("_partition_id = '[^']+'"))))
+          assert(parts.forall(_.filterExpr.exists(_.startsWith("_partition_id "))))
         }
         checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
       }
@@ -279,16 +281,13 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
     }
   }
 
-  test("an aggregation without GROUP BY is read as one task under every strategy") {
-    // a key range or partition the filter empties still returns a row of defaults (a MIN of 0, not NULL)
-    // that Spark would merge into the result
+  test("an aggregation without GROUP BY is pushed into each range, also one the filter empties") {
+    // a range the filter empties must not add ClickHouse's defaults (a MIN of 0) to the result
     withIdTable() { (db, tbl) =>
-      Seq(TASK_SPLIT_STRATEGY_PRIMARY_INDEX, TASK_SPLIT_STRATEGY_PARTITION).foreach { strategy =>
-        withSQLConf(READ_TASK_SPLIT_STRATEGY.key -> strategy, READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key -> "4") {
-          val sql = s"SELECT MIN(id), MAX(id), COUNT(*) FROM $db.$tbl WHERE m = 0 AND id >= 100"
-          assert(inputPartitions(spark.sql(sql)).length === 1)
-          checkAnswer(spark.sql(sql), Row(100L, rows / 3 - 1L, rows / 3 - 100L))
-        }
+      withPrimaryIndexSplit(READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key -> "4") {
+        val sql = s"SELECT MIN(id), MAX(id), COUNT(*) FROM $db.$tbl WHERE m = 0 AND id >= 100"
+        eventuallyOnCloud(assert(inputPartitions(spark.sql(sql)).length === 4))
+        checkAnswer(spark.sql(sql), Row(100L, rows / 3 - 1L, rows / 3 - 100L))
       }
     }
   }

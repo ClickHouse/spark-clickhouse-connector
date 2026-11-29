@@ -29,48 +29,11 @@ case class ClickHouseInputPartition(
   table: TableSpec,
   filterExpr: Option[String], // a WHERE conjunct, rendered on the driver; none for the whole table
   candidateNodes: Nodes, // try to use them only when preferredNode unavailable
-  preferredNode: Option[NodeSpec] = None, // TODO assigned by ScanBuilder in Spark Driver side
-  partitionIdRange: Option[PartitionIdRange] // no default: None reads only the listed partition id
+  preferredNode: Option[NodeSpec] = None // TODO assigned by ScanBuilder in Spark Driver side
 ) extends InputPartition {
 
   override def preferredLocations(): Array[String] = preferredNode match {
     case Some(preferred) => Array(preferred.host)
     case None => candidateNodes.nodes.map(_.host)
   }
-}
-
-object ClickHouseInputPartition {
-
-  /**
-   * Builds the scan tasks for the partitions of one table (or one shard's local table) listed from `system.parts`.
-   *
-   * With `splitByPartitionId`, there is one task per distinct listed partition id, each reading its
-   * [[PartitionIdRange]] from [[PartitionIdRange.cover]], so a partition missing from the listing still falls into
-   * exactly one task.
-   *
-   * Without `splitByPartitionId`, or when the table is listed as unpartitioned / empty ([[NoPartitionSpec]]),
-   * this is one task per listed spec, as before.
-   */
-  def plan(
-    table: TableSpec,
-    specs: Seq[PartitionSpec],
-    splitByPartitionId: Boolean,
-    nodes: Nodes
-  ): Seq[ClickHouseInputPartition] =
-    if (!splitByPartitionId || specs.exists(_ eq NoPartitionSpec)) {
-      specs.map(ClickHouseInputPartition(table, _, splitByPartitionId, nodes, partitionIdRange = None))
-    } else {
-      // the listing is ordered by (partition, partition_id): dedupe and re-order by id
-      val firstById = specs.groupBy(_.partition_id).map { case (id, ss) => id -> ss.head }
-      PartitionIdRange.coverById(firstById.keys.toSeq).map { case (id, range) =>
-        ClickHouseInputPartition(
-          table,
-          firstById(id),
-          filterByPartitionId = true,
-          nodes,
-          preferredNode = None,
-          partitionIdRange = Some(range)
-        )
-      }
-    }
 }

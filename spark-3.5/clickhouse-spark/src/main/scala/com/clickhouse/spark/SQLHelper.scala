@@ -181,15 +181,18 @@ trait SQLHelper {
       .map(p => s"($p)").mkString(" AND ")
 
   /** The filters ClickHouse can evaluate, compiled on the driver. Comparisons keep their shape for the planner. */
-  def compilePushedFilters(filters: Seq[Filter])(implicit tz: ZoneId): Seq[PushedFilter] = {
+  def compilePushedFilters(filters: Seq[Filter]): Seq[PushedFilter] = {
     def literal(value: Any): String = String.valueOf(compileValue(value))
+    def inLiteral(value: Any): String = String.valueOf(compileInValue(value))
     filters.flatMap {
       case EqualTo(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.Eq, literal(value)))
       case LessThan(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.Lt, literal(value)))
       case LessThanOrEqual(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.LtEq, literal(value)))
       case GreaterThan(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.Gt, literal(value)))
       case GreaterThanOrEqual(attr, value) => Some(PushedFilter.Compare(attr, PushedFilter.Op.GtEq, literal(value)))
-      case In(attr, values) if values.nonEmpty => Some(PushedFilter.In(attr, values.toSeq.map(literal)))
+      // compileFilter handles an IN list that is empty or not pushable
+      case In(attr, values) if values.nonEmpty && pushableIn(values) =>
+        Some(PushedFilter.In(attr, values.toSeq.map(inLiteral)))
       case f => compileFilter(f).map(PushedFilter.Other(_, f.references.toSet))
     }
   }

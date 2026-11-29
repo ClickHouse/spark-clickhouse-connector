@@ -38,7 +38,7 @@ class TaskSplitSuite extends AnyFunSuite {
   private val limited = TableKeyRanges(tableSpec(), NodeSpec("127.0.0.3"), Left(LimitedToOneTask))
   private val fits = TableKeyRanges(tableSpec(), NodeSpec("127.0.0.4"), Left(FitsOneTask))
   private val twoPartitions = Seq("1", "2")
-    .map(id => TablePartition(tableSpec(), NodeSpec("127.0.0.1"), PartitionSpec(id, id, 1, 1)))
+    .map(id => TablePartition(tableSpec(), NodeSpec("127.0.0.1"), PartitionSpec(id, id, 1, 1), idRange = None))
 
   test("byPrimaryIndex splits by the planned ranges, or is one task for the planner's reason") {
     assert(byPrimaryIndex(Seq(split)) === PrimaryIndexSplit(Seq(split)))

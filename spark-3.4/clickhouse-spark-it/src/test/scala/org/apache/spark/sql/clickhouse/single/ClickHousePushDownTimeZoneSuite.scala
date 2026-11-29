@@ -84,7 +84,7 @@ abstract class ClickHousePushDownTimeZoneSuite extends SparkClickHouseSingleTest
     val queryLog = if (isCloud) "clusterAllReplicas('default', system, query_log)" else "system.query_log"
     val queries = runClickHouseSQL(
       s"SELECT DISTINCT query FROM $queryLog WHERE type = 'QueryFinish' AND log_comment = '$tag'"
-    ).collect().map(_.getString(0)).filter(_.contains("WHERE")).toSeq
+    ).collect().map(_.getString(0)).toSeq
       .map(_.replace("\\n", " ").replaceAll("\\s+", " "))
     (count, queries)
   }
