@@ -18,8 +18,9 @@ import org.codehaus.groovy.runtime.GStringImpl
 // Add buildscript block for conditional SonarQube
 buildscript {
     repositories {
-        maven { url = "https://plugins.gradle.org/m2/" }
+        // Mirror first, for the same reason as pluginManagement in settings.gradle
         maven { url = "$mavenCentralMirror" }
+        maven { url = "https://plugins.gradle.org/m2/" }
     }
     dependencies {
         // Only add SonarQube to classpath if explicitly enabled
