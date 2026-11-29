@@ -16,15 +16,15 @@ package com.clickhouse.spark.read
 
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 
-/** The split a read is configured for, `name` being its value of `read.taskSplitStrategy`. */
+/** The split a read is configured for, `name` being its value of `read.split.strategy`. */
 sealed abstract class TaskSplitStrategy(val name: String)
 
 object TaskSplitStrategy {
-  case object OneTask extends TaskSplitStrategy(TASK_SPLIT_STRATEGY_ONE_TASK)
-  case object Partition extends TaskSplitStrategy(TASK_SPLIT_STRATEGY_PARTITION)
-  case object PrimaryIndex extends TaskSplitStrategy(TASK_SPLIT_STRATEGY_PRIMARY_INDEX)
+  case object NoSplit extends TaskSplitStrategy(SPLIT_STRATEGY_NONE)
+  case object ByPartition extends TaskSplitStrategy(SPLIT_STRATEGY_BY_PARTITION)
+  case object ByPrimaryKey extends TaskSplitStrategy(SPLIT_STRATEGY_BY_PRIMARY_KEY)
 
-  private val values = Seq(OneTask, Partition, PrimaryIndex)
+  private val values = Seq(NoSplit, ByPartition, ByPrimaryKey)
 
   /** The strategy of a name the conf has checked. */
   def of(name: String): TaskSplitStrategy =

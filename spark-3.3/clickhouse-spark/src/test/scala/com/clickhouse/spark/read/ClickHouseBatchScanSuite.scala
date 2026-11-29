@@ -17,6 +17,7 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.Log4j2CaptureHelper
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.ClickHouseTable
+import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.TaskSplit.OneTask
 import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
@@ -33,11 +34,12 @@ import com.clickhouse.spark.spec.{
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
   READ_DISTRIBUTED_USE_CLUSTER_NODES,
-  READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM,
-  READ_TASK_SPLIT_STRATEGY,
-  TASK_SPLIT_STRATEGY_ONE_TASK,
-  TASK_SPLIT_STRATEGY_PARTITION,
-  TASK_SPLIT_STRATEGY_PRIMARY_INDEX
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
+  READ_SPLIT_STRATEGY,
+  SPLIT_STRATEGY_BY_PARTITION,
+  SPLIT_STRATEGY_BY_PRIMARY_KEY,
+  SPLIT_STRATEGY_NONE
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
 import org.scalatest.funsuite.AnyFunSuite
@@ -47,7 +49,7 @@ import java.time.{LocalDateTime, ZoneId}
 class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
 
   test("a read that falls back to one task warns about read performance, saying why") {
-    // without convertLocal, primaryIndexSplit has no index across the shards of a Distributed table
+    // without convertLocal, byPrimaryKey has no index across the shards of a Distributed table
     val scan = batchScan(scanJob())
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
     assert(partitions.toSeq.map(_.filterExpr) === Seq(None))
@@ -58,17 +60,27 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
 
   test("a Distributed table with more shards than tasks is read in one task per shard, not warned about") {
     // a shard left with one task is not planned, so no I/O
-    val scan = batchScan(scanJob(shards = 4, maxParallelism = 2))
+    val scan = batchScan(scanJob(shards = 4, tasks = Some(2)))
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
     assert(partitions.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(4)(("local", None)))
     assert(partitions.toSeq.map(_.candidateNodes.nodes.head.host) === (1 to 4).map(n => s"10.0.0.$n"))
     assert(warnings.isEmpty)
+    // neither setting set: three tasks per core of the default parallelism of 2, six for eight shards
+    val byDefault = batchScan(scanJob(shards = 8, tasks = None)).inputPartitions
+    assert(byDefault.toSeq.map(p => (p.table.name, p.filterExpr)) === Seq.fill(8)(("local", None)))
+  }
+
+  test("a read set to both parallelismFixed and parallelismByTargetRows fails, naming both settings") {
+    val error = intercept[CHClientException](batchScan(scanJob(tasks = Some(4), rowsPerTask = Some(1000))).taskSplit)
+    assert(error.getMessage.contains(
+      s"Set either ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key} or ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key}, not both"
+    ))
   }
 
   test("a one task read that was asked for is not warned about") {
     Seq(
-      scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK),
-      scanJob(maxParallelism = 1)
+      scanJob(strategy = SPLIT_STRATEGY_NONE),
+      scanJob(tasks = Some(1))
     ).foreach { job =>
       val (partitions, warnings) =
         captureWarnings(classOf[ClickHouseBatchScan].getName)(batchScan(job).inputPartitions)
@@ -79,18 +91,17 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
   test("a read that needs no split is one task for its strategy's reason, without querying ClickHouse") {
     def split(job: ScanJobDescription): TaskSplit = batchScan(job).taskSplit
 
-    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK)) === OneTask(Chosen))
-    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_ONE_TASK, maxParallelism = 1)) === OneTask(Chosen))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE)) === OneTask(Chosen))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE, tasks = Some(1))) === OneTask(Chosen))
 
-    // maxParallelism 1 is one task under primaryIndexSplit only
-    assert(split(scanJob(maxParallelism = 1)) === OneTask(MaxParallelismOne))
-    assert(split(scanJob(shards = 2, maxParallelism = 1)) === OneTask(MaxParallelismOne))
-    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_PARTITION, maxParallelism = 1))
-      === OneTask(DistributedPartitions))
+    // tasks 1 is one task under byPrimaryKey only
+    assert(split(scanJob(tasks = Some(1))) === OneTask(TasksOne))
+    assert(split(scanJob(shards = 2, tasks = Some(1))) === OneTask(TasksOne))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION, tasks = Some(1))) === OneTask(DistributedPartitions))
 
     // a Distributed table without convertLocal
     assert(split(scanJob()) === OneTask(DistributedIndex))
-    assert(split(scanJob(strategy = TASK_SPLIT_STRATEGY_PARTITION)) === OneTask(DistributedPartitions))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION)) === OneTask(DistributedPartitions))
   }
 
   test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {
@@ -210,15 +221,17 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
   // a Distributed table scan without convertDistributedToLocal plans its one task without any I/O; given `shards`,
   // it is read by shard with convertDistributedToLocal
   private def scanJob(
-    strategy: String = TASK_SPLIT_STRATEGY_PRIMARY_INDEX,
+    strategy: String = SPLIT_STRATEGY_BY_PRIMARY_KEY,
     shards: Int = 0,
-    maxParallelism: Int = 4
+    tasks: Option[Int] = Some(4),
+    rowsPerTask: Option[Long] = None
   ): ScanJobDescription = {
     val readOptions = new java.util.HashMap[String, String]()
     readOptions.put(READ_DISTRIBUTED_CONVERT_LOCAL.key, (shards > 0).toString)
     readOptions.put(READ_DISTRIBUTED_USE_CLUSTER_NODES.key, "false")
-    readOptions.put(READ_TASK_SPLIT_STRATEGY.key, strategy)
-    readOptions.put(READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key, maxParallelism.toString)
+    readOptions.put(READ_SPLIT_STRATEGY.key, strategy)
+    tasks.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, n.toString))
+    rowsPerTask.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, n.toString))
     ScanJobDescription(
       node = NodeSpec("127.0.0.1"),
       tz = ZoneId.of("UTC"),

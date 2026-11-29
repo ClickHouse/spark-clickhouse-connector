@@ -52,13 +52,13 @@ class ReadOptions(_options: JMap[String, String]) extends SparkOptions {
     eval(READ_SPLIT_BY_PARTITION_ID.key, READ_SPLIT_BY_PARTITION_ID)
 
   def taskSplitStrategy: TaskSplitStrategy =
-    TaskSplitStrategy.of(eval(READ_TASK_SPLIT_STRATEGY.key, READ_TASK_SPLIT_STRATEGY))
+    TaskSplitStrategy.of(eval(READ_SPLIT_STRATEGY.key, READ_SPLIT_STRATEGY))
 
-  def primaryIndexSplitMaxParallelism: Option[Int] =
-    eval(READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key, READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM)
+  def byPrimaryKeyParallelismFixed: Option[Int] =
+    eval(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED)
 
-  def primaryIndexSplitTargetRowsPerTask: Long =
-    eval(READ_PRIMARY_INDEX_SPLIT_TARGET_ROWS_PER_TASK.key, READ_PRIMARY_INDEX_SPLIT_TARGET_ROWS_PER_TASK)
+  def byPrimaryKeyParallelismByTargetRows: Option[Long] =
+    eval(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS)
 
   def compressionCodec: ClickHouseCompression =
     ClickHouseCompression.fromEncoding(eval(READ_COMPRESSION_CODEC.key, READ_COMPRESSION_CODEC))

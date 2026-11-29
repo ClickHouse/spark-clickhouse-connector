@@ -127,7 +127,7 @@ object ClickHouseSQLConf {
       .doc("When reading Distributed table, read local table instead of itself. " +
         s"If `true`, ignore `${READ_DISTRIBUTED_USE_CLUSTER_NODES.key}`. " +
         "A split read then reads every shard's local table, each split on its own by " +
-        "`spark.clickhouse.read.taskSplitStrategy`.")
+        "`spark.clickhouse.read.split.strategy`.")
       .version("0.1.0")
       .booleanConf
       .createWithDefault(true)
@@ -141,59 +141,57 @@ object ClickHouseSQLConf {
       .booleanConf
       .createWithDefault(true)
 
-  val TASK_SPLIT_STRATEGY_ONE_TASK: String = "oneTask"
-  val TASK_SPLIT_STRATEGY_PARTITION: String = "partitionSplit"
-  val TASK_SPLIT_STRATEGY_PRIMARY_INDEX: String = "primaryIndexSplit"
-  private val TASK_SPLIT_STRATEGIES =
-    Seq(TASK_SPLIT_STRATEGY_ONE_TASK, TASK_SPLIT_STRATEGY_PARTITION, TASK_SPLIT_STRATEGY_PRIMARY_INDEX)
+  val SPLIT_STRATEGY_NONE: String = "none"
+  val SPLIT_STRATEGY_BY_PARTITION: String = "byPartition"
+  val SPLIT_STRATEGY_BY_PRIMARY_KEY: String = "byPrimaryKey"
+  private val SPLIT_STRATEGIES =
+    Seq(SPLIT_STRATEGY_NONE, SPLIT_STRATEGY_BY_PARTITION, SPLIT_STRATEGY_BY_PRIMARY_KEY)
 
-  val READ_TASK_SPLIT_STRATEGY: ConfigEntry[String] =
-    buildConf("spark.clickhouse.read.taskSplitStrategy")
-      .doc(s"How a read is split into input partitions. `$TASK_SPLIT_STRATEGY_PARTITION` reads one input " +
-        s"partition per ClickHouse partition. `$TASK_SPLIT_STRATEGY_PRIMARY_INDEX` splits reads of " +
+  val READ_SPLIT_STRATEGY: ConfigEntry[String] =
+    buildConf("spark.clickhouse.read.split.strategy")
+      .doc(s"How a read is split into input partitions. `$SPLIT_STRATEGY_BY_PARTITION` reads one input " +
+        s"partition per ClickHouse partition. `$SPLIT_STRATEGY_BY_PRIMARY_KEY` splits reads of " +
         "MergeTree-family tables into ranges of the primary key holding about the same number of rows, cut from " +
         "the primary index within the query's filters on key columns, as many as " +
-        "`spark.clickhouse.read.primaryIndexSplit.targetRowsPerTask` and " +
-        "`spark.clickhouse.read.primaryIndexSplit.maxParallelism` size the read to. " +
-        s"`$TASK_SPLIT_STRATEGY_ONE_TASK` reads the whole table in one input partition. " +
-        s"`$TASK_SPLIT_STRATEGY_PRIMARY_INDEX` falls " +
-        s"back to `$TASK_SPLIT_STRATEGY_ONE_TASK` on ClickHouse before 24.2 and when the primary key does not start " +
+        "`spark.clickhouse.read.split.byPrimaryKey.parallelismFixed` or " +
+        "`spark.clickhouse.read.split.byPrimaryKey.parallelismByTargetRows` size the read to. " +
+        s"`$SPLIT_STRATEGY_NONE` reads the whole table in one input partition. " +
+        s"`$SPLIT_STRATEGY_BY_PRIMARY_KEY` falls " +
+        s"back to `$SPLIT_STRATEGY_NONE` on ClickHouse before 24.2 and when the primary key does not start " +
         "with an integer, date, date time, string or UUID column or expression. A Distributed table is split only " +
         s"with `${READ_DISTRIBUTED_CONVERT_LOCAL.key}`: every shard's local table is split on its own, and a shard " +
         "that can't be split is read in one input partition. Without it the table is read in one input partition " +
         "through the Distributed engine.")
       .version("0.11.2")
       .stringConf
-      .transform(v => TASK_SPLIT_STRATEGIES.find(_.equalsIgnoreCase(v)).getOrElse(v))
-      .checkValues(TASK_SPLIT_STRATEGIES.toSet)
-      .createWithDefault(TASK_SPLIT_STRATEGY_PARTITION)
+      .transform(v => SPLIT_STRATEGIES.find(_.equalsIgnoreCase(v)).getOrElse(v))
+      .checkValues(SPLIT_STRATEGIES.toSet)
+      .createWithDefault(SPLIT_STRATEGY_BY_PARTITION)
 
-  val READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM: OptionalConfigEntry[Int] =
-    buildConf("spark.clickhouse.read.primaryIndexSplit.maxParallelism")
-      .doc(s"The most input partitions `$TASK_SPLIT_STRATEGY_PRIMARY_INDEX` splits a read into, whatever " +
-        "`spark.clickhouse.read.primaryIndexSplit.targetRowsPerTask` asks for. " +
-        "A Distributed table read by shard divides it equally among its shards, each getting at least one, so the " +
-        "total exceeds it only when there are more shards than that. A value of 1 reads " +
-        "the table in one input partition, a Distributed table through its engine. " +
-        "Not set by default: no limit.")
+  val READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED: OptionalConfigEntry[Int] =
+    buildConf("spark.clickhouse.read.split.byPrimaryKey.parallelismFixed")
+      .doc(s"The input partitions `$SPLIT_STRATEGY_BY_PRIMARY_KEY` splits a read into: ranges of the primary key " +
+        "holding about the same number of rows each, fewer when the rows read span fewer granules, as a range holds " +
+        "at least one. A Distributed table read by shard divides them equally among its shards, each getting at " +
+        "least one. A value of 1 reads the table in one input partition, a Distributed table through its engine. " +
+        "Set this or `spark.clickhouse.read.split.byPrimaryKey.parallelismByTargetRows`, not both. With neither set, a read is " +
+        "split into three times Spark's default parallelism.")
       .version("0.11.2")
       .intConf
-      .checkValue(_ > 0, "`spark.clickhouse.read.primaryIndexSplit.maxParallelism` should be positive.")
+      .checkValue(_ > 0, "`spark.clickhouse.read.split.byPrimaryKey.parallelismFixed` should be positive.")
       .createOptional
 
-  val READ_PRIMARY_INDEX_SPLIT_TARGET_ROWS_PER_TASK: ConfigEntry[Long] =
-    buildConf("spark.clickhouse.read.primaryIndexSplit.targetRowsPerTask")
-      .doc(s"The rows `$TASK_SPLIT_STRATEGY_PRIMARY_INDEX` aims at per input partition: it cuts one range per " +
-        "that many rows of the granules the query's filters on key columns keep, three times Spark's default " +
-        "parallelism at the least and `spark.clickhouse.read.primaryIndexSplit.maxParallelism` at the most. " +
-        "It cuts fewer ranges when those rows span fewer granules, as a range holds at least one. A " +
-        "Distributed table read by shard is sized shard by shard, the least divided equally among the shards. " +
-        "An input partition holds more rows than this when the maximum is reached, when the table can't be split, " +
-        "or when one key value does.")
+  val READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS: OptionalConfigEntry[Long] =
+    buildConf("spark.clickhouse.read.split.byPrimaryKey.parallelismByTargetRows")
+      .doc(s"The rows `$SPLIT_STRATEGY_BY_PRIMARY_KEY` aims at per input partition: it cuts one range of the " +
+        "primary key per that many rows of the granules the query's filters on key columns keep, so the number of " +
+        "input partitions follows the rows read. A Distributed table read by shard is sized shard by shard. An " +
+        "input partition holds more rows than this when the table can't be split, or when one key value does. " +
+        "Set this or `spark.clickhouse.read.split.byPrimaryKey.parallelismFixed`, not both.")
       .version("0.11.2")
       .longConf
-      .checkValue(_ > 0, "`spark.clickhouse.read.primaryIndexSplit.targetRowsPerTask` should be positive.")
-      .createWithDefault(4000000L)
+      .checkValue(_ > 0, "`spark.clickhouse.read.split.byPrimaryKey.parallelismByTargetRows` should be positive.")
+      .createOptional
 
   val WRITE_LOCAL_SORT_BY_PARTITION: ConfigEntry[Boolean] =
     buildConf("spark.clickhouse.write.localSortByPartition")

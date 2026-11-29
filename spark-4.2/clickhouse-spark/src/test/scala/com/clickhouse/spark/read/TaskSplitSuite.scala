@@ -40,18 +40,18 @@ class TaskSplitSuite extends AnyFunSuite {
   private val twoPartitions = Seq("1", "2")
     .map(id => TablePartition(tableSpec(), NodeSpec("127.0.0.1"), PartitionSpec(id, id, 1, 1), idRange = None))
 
-  test("byPrimaryIndex splits by the planned ranges, or is one task for the planner's reason") {
-    assert(byPrimaryIndex(Seq(split)) === PrimaryIndexSplit(Seq(split)))
-    assert(byPrimaryIndex(Seq(unsplit)) === OneTask(NoKeyRanges(why)))
-    assert(byPrimaryIndex(Seq(fits)) === OneTask(RowsFitOneTask))
+  test("byPrimaryKey splits by the planned ranges, or is one task for the planner's reason") {
+    assert(byPrimaryKey(Seq(split)) === PrimaryKeySplit(Seq(split)))
+    assert(byPrimaryKey(Seq(unsplit)) === OneTask(NoKeyRanges(why)))
+    assert(byPrimaryKey(Seq(fits)) === OneTask(RowsFitOneTask))
   }
 
-  test("byPrimaryIndex splits a Distributed table shard by shard, an unsplit shard one task") {
-    assert(byPrimaryIndex(Seq(split, split)) === PrimaryIndexSplit(Seq(split, split)))
-    assert(byPrimaryIndex(Seq(split, unsplit)) === PrimaryIndexSplit(Seq(split, unsplit)))
-    assert(byPrimaryIndex(Seq(unsplit, unsplit)) === PrimaryIndexSplit(Seq(unsplit, unsplit)))
-    assert(byPrimaryIndex(Seq(limited, limited)) === PrimaryIndexSplit(Seq(limited, limited)))
-    assert(byPrimaryIndex(Seq(split, fits)) === PrimaryIndexSplit(Seq(split, fits)))
+  test("byPrimaryKey splits a Distributed table shard by shard, an unsplit shard one task") {
+    assert(byPrimaryKey(Seq(split, split)) === PrimaryKeySplit(Seq(split, split)))
+    assert(byPrimaryKey(Seq(split, unsplit)) === PrimaryKeySplit(Seq(split, unsplit)))
+    assert(byPrimaryKey(Seq(unsplit, unsplit)) === PrimaryKeySplit(Seq(unsplit, unsplit)))
+    assert(byPrimaryKey(Seq(limited, limited)) === PrimaryKeySplit(Seq(limited, limited)))
+    assert(byPrimaryKey(Seq(split, fits)) === PrimaryKeySplit(Seq(split, fits)))
   }
 
   test("byPartition splits by the listed partitions, or is one task when at most one is listed") {
@@ -61,7 +61,7 @@ class TaskSplitSuite extends AnyFunSuite {
   }
 
   test("describe warns about a shard that can't be split, not about one whose rows fit one task") {
-    assert(describe(PrimaryIndexSplit(Seq(split, fits, unsplit)), "db.t") === Seq(
+    assert(describe(PrimaryKeySplit(Seq(split, fits, unsplit)), "db.t") === Seq(
       SplitLog.Info(s"Reading 1 of 3 shards of db.t as one task each: ${RowsFitOneTask.message}"),
       SplitLog.Warn(
         s"Reading 1 of 3 shards of db.t as one task each, which may impact read performance: ${why.reason}"

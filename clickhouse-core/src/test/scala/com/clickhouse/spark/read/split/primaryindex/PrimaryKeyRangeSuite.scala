@@ -21,6 +21,7 @@ import com.clickhouse.spark.read.split.primaryindex.PrimaryKeyRangePlanner.{
   getPushedFiltersOnPrimaryKey,
   splittableKeyPrefix
 }
+import com.clickhouse.spark.read.split.primaryindex.PrimaryKeySplitSettings.{RowsPerTask, Tasks}
 import com.clickhouse.spark.spec.TableSpec
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -264,22 +265,16 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
         |  SELECT `tenant`, `ts`,
         |    sum(rows_in_granule) OVER (ORDER BY `tenant`, `ts` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
         |      - rows_in_granule AS _rows_before,
-        |    intDiv(_rows_before * greatest(6, toUInt64(ceil(sum(rows_in_granule) OVER () / 4000000))), sum(rows_in_granule) OVER ()) AS _slice
+        |    intDiv(_rows_before * toUInt64(ceil(sum(rows_in_granule) OVER () / 4000000)), sum(rows_in_granule) OVER ()) AS _slice
         |  FROM mergeTreeIndex('db', 'tbl')
         |  WHERE rows_in_granule > 0 AND ((`tenant` = 'a')) AND ((`ts` >= '2024-02-01 00:00:00') OR `ts` = defaultValueOfArgumentType(`ts`)) AND (((`tenant` = 'b') OR (`ts` < '2024-01-01 00:00:00')) OR `ts` = defaultValueOfArgumentType(`ts`))
         |)
         |ORDER BY _rows_before
         |LIMIT 1 BY _slice
         |""".stripMargin)
-    // a maximum caps what the rows the filters keep give
-    assert(cutsQuery(
-      tableSpec,
-      key,
-      getPushedFiltersOnPrimaryKey(key, filters),
-      settings.copy(maxParallelism = Some(4))
-    ).contains(
-      "intDiv(_rows_before * least(4, greatest(6, toUInt64(ceil(sum(rows_in_granule) OVER () / 4000000)))), " +
-        "sum(rows_in_granule) OVER ()) AS _slice"
+    // a number of tasks slices by that number, whatever the rows
+    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), Tasks(4)).contains(
+      "intDiv(_rows_before * 4, sum(rows_in_granule) OVER ()) AS _slice"
     ))
   }
 
@@ -301,7 +296,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
         |  SELECT `toStartOfHour(ts)`, `id`,
         |    sum(rows_in_granule) OVER (ORDER BY `toStartOfHour(ts)`, `id` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
         |      - rows_in_granule AS _rows_before,
-        |    intDiv(_rows_before * greatest(6, toUInt64(ceil(sum(rows_in_granule) OVER () / 4000000))), sum(rows_in_granule) OVER ()) AS _slice
+        |    intDiv(_rows_before * toUInt64(ceil(sum(rows_in_granule) OVER () / 4000000)), sum(rows_in_granule) OVER ()) AS _slice
         |  FROM mergeTreeIndex('db', 'tbl')
         |  WHERE rows_in_granule > 0 AND ((`toStartOfHour(ts)` >= toStartOfHour(CAST('2024-01-05 00:00:00' AS DateTime)))) AND ((`toStartOfHour(ts)` <= toStartOfHour(CAST('2024-01-06 00:00:00' AS DateTime)))) AND ((`toStartOfHour(ts)` IN (toStartOfHour(CAST('2024-01-07 00:00:00' AS DateTime))))) AND ((`id` > 5) OR `id` = defaultValueOfArgumentType(`id`))
         |)
@@ -310,7 +305,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
         |""".stripMargin)
   }
 
-  private val settings = PrimaryIndexSplitSettings(atLeast = 6, targetRowsPerTask = 4000000, maxParallelism = None)
+  private val settings = RowsPerTask(4000000)
 
   private val tableSpec = TableSpec(
     database = "db",

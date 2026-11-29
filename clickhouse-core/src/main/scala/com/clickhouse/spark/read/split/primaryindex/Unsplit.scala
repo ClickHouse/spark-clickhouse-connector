@@ -17,7 +17,7 @@ package com.clickhouse.spark.read.split.primaryindex
 /** Why a table is read in one task instead of key ranges. */
 sealed trait Unsplit
 
-/** The maximum parallelism leaves the table one task, so its index is not read. */
+/** The read's tasks, shared among its tables, leave the table one, so its index is not read. */
 case object LimitedToOneTask extends Unsplit
 
 /** The rows read are one task's at most, so there is nothing to cut. */

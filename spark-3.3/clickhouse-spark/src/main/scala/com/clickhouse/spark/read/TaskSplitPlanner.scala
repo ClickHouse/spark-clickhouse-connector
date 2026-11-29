@@ -16,16 +16,22 @@ package com.clickhouse.spark.read
 
 import com.clickhouse.spark.{ClickHouseHelper, Utils}
 import com.clickhouse.spark.client.NodeClient
+import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.read.TaskSplit.OneTask
 import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primaryindex.{
   LimitedToOneTask,
-  PrimaryIndexSplitSettings,
   PrimaryKeyRangePlanner,
+  PrimaryKeySplitSettings,
   TableKeyRanges
 }
+import com.clickhouse.spark.read.split.primaryindex.PrimaryKeySplitSettings.{RowsPerTask, Tasks}
 import com.clickhouse.spark.spec.{DistributedEngineSpec, Nodes, TableSpec}
+import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED
+}
 
 /** Plans the split of a read on the driver, querying ClickHouse only for what its strategy needs. */
 private[read] class TaskSplitPlanner(
@@ -42,19 +48,32 @@ private[read] class TaskSplitPlanner(
 
   /** Each strategy falls back to one task on its own, never to another split, and says why. */
   def plan(): TaskSplit = scanJob.readOptions.taskSplitStrategy match {
-    case TaskSplitStrategy.OneTask => OneTask(Chosen)
-    case TaskSplitStrategy.Partition => planPartitionSplit()
-    case TaskSplitStrategy.PrimaryIndex => planPrimaryIndexSplit()
+    case TaskSplitStrategy.NoSplit => OneTask(Chosen)
+    case TaskSplitStrategy.ByPartition => planPartitionSplit()
+    case TaskSplitStrategy.ByPrimaryKey => planPrimaryKeySplit()
   }
 
   private def planPartitionSplit(): TaskSplit =
     if (readThroughDistributedEngine) OneTask(DistributedPartitions)
     else TaskSplit.byPartition(listPartitions())
 
-  private def planPrimaryIndexSplit(): TaskSplit =
-    if (scanJob.readOptions.primaryIndexSplitMaxParallelism.contains(1)) OneTask(MaxParallelismOne)
+  private def planPrimaryKeySplit(): TaskSplit = {
+    val settings = primaryKeySplitSettings
+    if (settings == Tasks(1)) OneTask(TasksOne)
     else if (readThroughDistributedEngine) OneTask(DistributedIndex)
-    else TaskSplit.byPrimaryIndex(planPrimaryKeyRanges())
+    else TaskSplit.byPrimaryKey(planPrimaryKeyRanges(settings))
+  }
+
+  // the size the read is set to, by tasks or by rows per task, but not both; neither set is the default tasks
+  private def primaryKeySplitSettings: PrimaryKeySplitSettings =
+    (scanJob.readOptions.byPrimaryKeyParallelismFixed, scanJob.readOptions.byPrimaryKeyParallelismByTargetRows) match {
+      case (Some(_), Some(_)) => throw CHClientException(
+          s"Set either ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key} or ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key}, not both"
+        )
+      case (Some(tasks), None) => Tasks(tasks)
+      case (None, Some(rowsPerTask)) => RowsPerTask(rowsPerTask)
+      case (None, None) => PrimaryKeySplitSettings.default(defaultParallelism)
+    }
 
   // a table a split reads, on `nodes`
   private case class SplitTable(table: TableSpec, nodes: Nodes)
@@ -75,17 +94,12 @@ private[read] class TaskSplitPlanner(
   }
 
   // the key ranges of every split table, planned on its first node; a shard left with one task is not planned
-  private def planPrimaryKeyRanges(): Seq[TableKeyRanges] = {
+  private def planPrimaryKeyRanges(read: PrimaryKeySplitSettings): Seq[TableKeyRanges] = {
     val tables = splitTables
-    val settings = PrimaryIndexSplitSettings.perTable(
-      tables = tables.length,
-      maxParallelism = scanJob.readOptions.primaryIndexSplitMaxParallelism,
-      targetRowsPerTask = scanJob.readOptions.primaryIndexSplitTargetRowsPerTask,
-      defaultParallelism = defaultParallelism
-    )
+    val settings = PrimaryKeySplitSettings.perTable(read, tables.length)
     tables.map { case SplitTable(table, nodes) =>
       val ranges =
-        if (settings.maxParallelism.contains(1)) Left(LimitedToOneTask)
+        if (settings == Tasks(1)) Left(LimitedToOneTask)
         else Utils.tryWithResource(NodeClient(nodes.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
           PrimaryKeyRangePlanner.plan(table, tableColumns, scanJob.filters, settings)
         }

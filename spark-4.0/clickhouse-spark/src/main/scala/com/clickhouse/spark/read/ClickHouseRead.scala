@@ -231,7 +231,7 @@ class ClickHouseBatchScan(
     val tasks = taskSplit match {
       case OneTask(_) => Seq(wholeTableTask)
       case PartitionSplit(partitions) => partitions.map(partitionTask)
-      case PrimaryIndexSplit(tableKeyRanges) => tableKeyRanges.flatMap(keyRangeTasks)
+      case PrimaryKeySplit(tableKeyRanges) => tableKeyRanges.flatMap(keyRangeTasks)
     }
     tasks.toArray
   }

@@ -17,6 +17,7 @@ package com.clickhouse.spark.read.split.primaryindex
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.ClickHouseErrCode
 import com.clickhouse.spark.expr.PushedFilter
+import com.clickhouse.spark.read.split.primaryindex.PrimaryKeySplitSettings.{RowsPerTask, Tasks}
 import com.clickhouse.spark.spec.TableSpec
 import com.fasterxml.jackson.databind.JsonNode
 
@@ -45,7 +46,7 @@ object PrimaryKeyRangePlanner {
     table: TableSpec,
     tableColumns: Map[String, String],
     pushedFilters: Seq[PushedFilter],
-    settings: PrimaryIndexSplitSettings
+    settings: PrimaryKeySplitSettings
   )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[PrimaryKeyRange]] =
     try
       for {
@@ -126,7 +127,7 @@ object PrimaryKeyRangePlanner {
     table: TableSpec,
     primaryKey: Seq[PrimaryKeyEntry],
     primaryIndexConditions: Seq[String],
-    settings: PrimaryIndexSplitSettings
+    settings: PrimaryKeySplitSettings
   )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[Seq[String]]] = {
     val firstKeyOfEachSlice = nodeClient
       .syncQueryAndCheckOutputJSONCompactEachRowWithNamesAndTypes(
@@ -166,18 +167,20 @@ object PrimaryKeyRangePlanner {
   /**
    * Orders the granules the conditions keep by the key they start at and returns the key of the first granule in each
    * `1/slices` of their rows, so ranges cut there hold about as many rows each and none less than a granule.
-   * `slices` is one per `targetRowsPerTask` of those rows, `atLeast` at the least and `maxParallelism` at the most.
+   * `slices` is the tasks set, or one per `rowsPerTask` of those rows.
    */
   private[primaryindex] def cutsQuery(
     table: TableSpec,
     primaryKey: Seq[PrimaryKeyEntry],
     primaryIndexConditions: Seq[String],
-    settings: PrimaryIndexSplitSettings
+    settings: PrimaryKeySplitSettings
   ): String = {
     val identifiers = primaryKey.map(_.identifier).mkString(", ")
     val rows = "sum(rows_in_granule) OVER ()"
-    val bySize = s"greatest(${settings.atLeast}, toUInt64(ceil($rows / ${settings.targetRowsPerTask})))"
-    val slices = settings.maxParallelism.fold(bySize)(most => s"least($most, $bySize)")
+    val slices = settings match {
+      case Tasks(tasks) => tasks.toString
+      case RowsPerTask(rowsPerTask) => s"toUInt64(ceil($rows / $rowsPerTask))"
+    }
     s"""SELECT ${primaryKey.map(entry => entry.keyType.read(entry.identifier)).mkString(", ")}
        |FROM (
        |  SELECT $identifiers,

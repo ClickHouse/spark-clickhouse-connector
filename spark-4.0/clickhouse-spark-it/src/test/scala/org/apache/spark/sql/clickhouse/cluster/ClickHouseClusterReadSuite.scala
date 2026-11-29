@@ -18,14 +18,11 @@ import com.clickhouse.spark.read.ClickHouseBatchScan
 import com.clickhouse.spark.spec.ShardSpec
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
-  READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM,
-  READ_PRIMARY_INDEX_SPLIT_TARGET_ROWS_PER_TASK,
-  READ_TASK_SPLIT_STRATEGY
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
+  READ_SPLIT_STRATEGY
 }
-import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
-  TASK_SPLIT_STRATEGY_ONE_TASK,
-  TASK_SPLIT_STRATEGY_PRIMARY_INDEX
-}
+import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{SPLIT_STRATEGY_BY_PRIMARY_KEY, SPLIT_STRATEGY_NONE}
 import org.apache.spark.sql.{AnalysisException, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
@@ -138,7 +135,7 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
 
   test("a distributed table is split shard by shard with convertLocal, and read in one task without") {
     withSimpleDistTable("single_replica", "db_one_task", "t_dist", true) { (_, db, tbl_dist, tbl_local) =>
-      // convertLocal is on; partitionSplit, the default, reads one task per shard and partition of the local table
+      // convertLocal is on; byPartition, the default, reads one task per shard and partition of the local table
       val parts = inputPartitions(spark.table(s"$db.$tbl_dist"))
       assert(parts.length > 1 && parts.forall(_.table.name == tbl_local))
       checkAnswer(spark.table(s"$db.$tbl_dist").select("id"), Seq(Row(1L), Row(2L), Row(3L), Row(4L)))
@@ -148,8 +145,8 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
         assert(inputPartitions(spark.table(s"$db.$tbl_dist")).map(_.table.name) === Seq(tbl_dist))
       }
 
-      withSQLConf(READ_TASK_SPLIT_STRATEGY.key -> TASK_SPLIT_STRATEGY_PRIMARY_INDEX) {
-        // a shard holds one row, too few to cut, so primaryIndexSplit reads it in a task
+      withSQLConf(READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_BY_PRIMARY_KEY) {
+        // a shard holds one row, too few to cut, so byPrimaryKey reads it in a task
         val byShard = inputPartitions(spark.table(s"$db.$tbl_dist"))
         assert(byShard.length === 4 && byShard.forall(p => p.table.name == tbl_local && p.filterExpr.isEmpty))
         checkAnswer(spark.table(s"$db.$tbl_dist").select("id"), Seq(Row(1L), Row(2L), Row(3L), Row(4L)))
@@ -160,7 +157,7 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
         }
       }
 
-      withSQLConf(READ_TASK_SPLIT_STRATEGY.key -> TASK_SPLIT_STRATEGY_ONE_TASK) {
+      withSQLConf(READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_NONE) {
         val df = spark.table(s"$db.$tbl_dist")
         assert(inputPartitions(df).map(_.table.name) === Seq(tbl_dist))
         checkAnswer(df.select("id"), Seq(Row(1L), Row(2L), Row(3L), Row(4L)))
@@ -168,7 +165,7 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
     }
   }
 
-  test("primaryIndexSplit cuts every shard's local table into ranges of its primary key") {
+  test("byPrimaryKey cuts every shard's local table into ranges of its primary key") {
     val (rows, granule) = (8000, 64)
     autoCleanupDistTable("single_replica", "db_key_split", "t_dist") { (cluster, db, tbl_dist, tbl_local) =>
       runClickHouseSQL(
@@ -184,16 +181,15 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
       runClickHouseSQL(
         s"INSERT INTO $db.$tbl_dist SETTINGS insert_distributed_sync = 1 SELECT number FROM numbers($rows)"
       )
-      withSQLConf(
-        READ_TASK_SPLIT_STRATEGY.key -> TASK_SPLIT_STRATEGY_PRIMARY_INDEX,
-        READ_PRIMARY_INDEX_SPLIT_TARGET_ROWS_PER_TASK.key -> "500"
-      ) {
+      withSQLConf(READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_BY_PRIMARY_KEY) {
         // every shard is cut by its own rows: 2000 in tasks of 500
-        val bySize = inputPartitions(spark.table(s"$db.$tbl_dist"))
-        assert(bySize.length === 16)
-        assert(bySize.groupBy(_.candidateNodes.nodes.head).values.forall(_.length == 4))
-        // 4 shards share a maximum of 8 tasks: 2 key ranges of its local table each
-        withSQLConf(READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key -> "8") {
+        withSQLConf(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key -> "500") {
+          val bySize = inputPartitions(spark.table(s"$db.$tbl_dist"))
+          assert(bySize.length === 16)
+          assert(bySize.groupBy(_.candidateNodes.nodes.head).values.forall(_.length == 4))
+        }
+        // 4 shards share 8 tasks: 2 key ranges of its local table each
+        withSQLConf(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "8") {
           val df = spark.table(s"$db.$tbl_dist")
           val parts = inputPartitions(df)
           assert(parts.length === 8)

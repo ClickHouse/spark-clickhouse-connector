@@ -39,7 +39,7 @@ class HttpGetUserAnalyticsSuite extends AnyFunSuite {
       format = "json",
       engine = "MergeTree",
       convertLocal = convertLocal,
-      readSplitStrategy = Some("primaryIndexSplit"),
+      readSplitStrategy = Some("byPrimaryKey"),
       serverVersion = Some("25.3.14.14"),
       streaming = streaming
     )
@@ -70,7 +70,7 @@ class HttpGetUserAnalyticsSuite extends AnyFunSuite {
     assert(params("wire_format") === "json")
     assert(params("table_engine") === "MergeTree")
     assert(params("convert_local") === "true")
-    assert(params("read_split_strategy") === "primaryIndexSplit")
+    assert(params("read_split_strategy") === "byPrimaryKey")
     assert(params("run_type") === "test") // the suite itself runs under a test framework
     assert(params("execution_mode") === "streaming")
     assert(params("workflow_hash") === UserAnalyticsEvent.sha256Hex16("nightly_sales_load"))

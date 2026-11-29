@@ -33,7 +33,7 @@ object TaskSplit {
    * One task per range of the primary key; of every shard's local table for a Distributed table, a shard that can't
    * be split being one task.
    */
-  case class PrimaryIndexSplit(tableKeyRanges: Seq[TableKeyRanges]) extends TaskSplit
+  case class PrimaryKeySplit(tableKeyRanges: Seq[TableKeyRanges]) extends TaskSplit
 
   /** Why a read is one task. */
   sealed trait OneTaskReason {
@@ -48,8 +48,8 @@ object TaskSplit {
     /** The configured split does not apply to the read, which may impact read performance. */
     sealed abstract class Fallback(val message: String) extends OneTaskReason
 
-    case object Chosen extends Intended(s"${READ_TASK_SPLIT_STRATEGY.key} is $TASK_SPLIT_STRATEGY_ONE_TASK")
-    case object MaxParallelismOne extends Intended(s"${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} is 1")
+    case object Chosen extends Intended(s"${READ_SPLIT_STRATEGY.key} is $SPLIT_STRATEGY_NONE")
+    case object TasksOne extends Intended(s"${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key} is 1")
     case object RowsFitOneTask extends Intended("the primary index sizes the rows read to one task")
     case object DistributedPartitions extends Fallback(
           "the partitions of a Distributed table can't be listed through its engine; " +
@@ -73,10 +73,10 @@ object TaskSplit {
    * One task per key range of every table in `tableKeyRanges`: the table read, or every shard's local table for a
    * Distributed table. One task when the only table can't be split or fits one task.
    */
-  def byPrimaryIndex(tableKeyRanges: Seq[TableKeyRanges]): TaskSplit = tableKeyRanges match {
+  def byPrimaryKey(tableKeyRanges: Seq[TableKeyRanges]): TaskSplit = tableKeyRanges match {
     case Seq(TableKeyRanges(_, _, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why))
     case Seq(TableKeyRanges(_, _, Left(FitsOneTask))) => OneTask(RowsFitOneTask)
-    case _ => PrimaryIndexSplit(tableKeyRanges)
+    case _ => PrimaryKeySplit(tableKeyRanges)
   }
 
   /** A line to log about how a read is split. */
@@ -97,7 +97,7 @@ object TaskSplit {
       case OneTask(reason: Fallback) => Seq(SplitLog.Warn(s"Reading $table as one task, $slow: ${reason.message}"))
       case PartitionSplit(partitions) =>
         Seq(SplitLog.Info(s"Reading $table in ${partitions.length} tasks by ClickHouse partition"))
-      case PrimaryIndexSplit(tableKeyRanges) =>
+      case PrimaryKeySplit(tableKeyRanges) =>
         // only the shards of a Distributed table are unsplit here: a lone unsplit table is one task
         val unsplit = tableKeyRanges.flatMap(_.ranges.left.toOption)
         val shardLogs = unsplit.distinct.map { why =>
@@ -105,7 +105,9 @@ object TaskSplit {
             s"Reading ${unsplit.count(_ == why)} of ${tableKeyRanges.length} shards of $table as one task each"
           why match {
             case LimitedToOneTask =>
-              SplitLog.Info(s"$shards: ${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} leaves one task per shard")
+              SplitLog.Info(
+                s"$shards: the tasks of the read (${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key}) give each shard one"
+              )
             case FitsOneTask => SplitLog.Info(s"$shards: ${RowsFitOneTask.message}")
             case NotSplittable(reason, cause) => SplitLog.Warn(s"$shards, $slow: $reason", cause)
           }
