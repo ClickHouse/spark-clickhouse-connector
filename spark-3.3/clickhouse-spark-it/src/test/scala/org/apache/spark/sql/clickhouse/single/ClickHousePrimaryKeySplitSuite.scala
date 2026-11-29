@@ -168,7 +168,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       )
       withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
         // the last 54 hours
-        val df = spark.table(s"`$db`.`$tbl`").filter("ts >= timestamp'2024-01-05 00:00:00Z'")
+        def df = spark.table(s"`$db`.`$tbl`").filter("ts >= timestamp'2024-01-05 00:00:00Z'")
         eventuallyOnCloud {
           assert(inputPartitions(df).forall(_.filterExpr.exists(_.startsWith("(`ts` "))))
           val perTask = rowsPerTask(df, 4)
@@ -201,7 +201,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       ).head().getLong(0)
       assert(parts === 3)
       withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
-        val df = spark.table(s"$db.$tbl")
+        def df = spark.table(s"$db.$tbl")
         eventuallyOnCloud {
           val perTask = rowsPerTask(df, 4)
           perTask.foreach(n => assert(math.abs(n - rows / 4) <= 3 * granule, perTask))
@@ -228,6 +228,27 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         val df = spark.table(s"$db.$tbl")
         assert(inputPartitions(df).map(_.filterExpr) === Seq(None))
         assert(rowsPerTask(df, 1) === Seq(rows))
+        checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
+      }
+    }
+  }
+
+  test("a key of three values is cut into one task per value, whatever parallelismFixed asks for") {
+    // a range never splits a key value
+    withTable(
+      "db_pk_split",
+      "tbl_pk_split_low_cardinality",
+      StructType(Seq(StructField("k", IntegerType, nullable = false), StructField("id", LongType, nullable = false))),
+      sortKeys = Seq("k"),
+      extraProperties = Map("settings.index_granularity" -> granule.toString)
+    ) { (db, tbl) =>
+      runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT intDiv(number, ${rows / 3}), number FROM numbers($rows)")
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "8") {
+        def df = spark.table(s"$db.$tbl")
+        eventuallyOnCloud {
+          assert(inputPartitions(df).forall(_.filterExpr.exists(_.startsWith("(`k` "))))
+          assert(rowsPerTask(df, 3) === Seq.fill(3)(rows / 3))
+        }
         checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
       }
     }
@@ -296,16 +317,16 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
 
   test("parallelismFixed can be set per read") {
     withIdTable() { (db, tbl) =>
+      def df = spark.read
+        .option(READ_SPLIT_STRATEGY.key, SPLIT_STRATEGY_BY_PRIMARY_KEY)
+        .option(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, "5")
+        .table(s"$db.$tbl")
       eventuallyOnCloud {
-        val parts = inputPartitions(
-          spark.read
-            .option(READ_SPLIT_STRATEGY.key, SPLIT_STRATEGY_BY_PRIMARY_KEY)
-            .option(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, "5")
-            .table(s"$db.$tbl")
-        )
+        val parts = inputPartitions(df)
         assert(parts.length === 5)
         assert(parts.forall(_.filterExpr.exists(_.startsWith("(`id` "))))
       }
+      checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
     }
   }
 
@@ -348,17 +369,21 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
     val byDefault = 3 * spark.sparkContext.defaultParallelism
     withIdTable(partitions = 9) { (db, tbl) =>
       withPrimaryKeySplit() {
+        def byDefaultRead = spark.table(s"$db.$tbl")
+        // 9000 rows in tasks of 500
+        def bySize =
+          spark.read.option(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, "500").table(s"$db.$tbl")
+        // 10 tasks of 900 rows each
+        def byTasks = spark.read.option(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, "10").table(s"$db.$tbl")
         eventuallyOnCloud {
-          assert(inputPartitions(spark.table(s"$db.$tbl")).length === byDefault)
-          // 9000 rows in tasks of 500
-          val bySize =
-            spark.read.option(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, "500").table(s"$db.$tbl")
+          assert(inputPartitions(byDefaultRead).length === byDefault)
           assert(inputPartitions(bySize).length === 18)
           rowsPerTask(bySize, 18).foreach(n => assert(math.abs(n - 500) <= granule))
-          // 10 tasks of 900 rows each
-          val byTasks = spark.read.option(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, "10").table(s"$db.$tbl")
           assert(inputPartitions(byTasks).length === 10)
           rowsPerTask(byTasks, 10).foreach(n => assert(math.abs(n - 900) <= granule))
+        }
+        Seq(byDefaultRead, bySize, byTasks).foreach { df =>
+          checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
         }
       }
     }
@@ -366,15 +391,13 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
 
   test("the task split strategy is set per read in any case and must be a known one") {
     withIdTable() { (db, tbl) =>
+      def df = spark.read.option(READ_SPLIT_STRATEGY.key, SPLIT_STRATEGY_BY_PRIMARY_KEY.toUpperCase).table(s"$db.$tbl")
       eventuallyOnCloud {
-        val parts = inputPartitions(
-          spark.read
-            .option(READ_SPLIT_STRATEGY.key, SPLIT_STRATEGY_BY_PRIMARY_KEY.toUpperCase)
-            .table(s"$db.$tbl")
-        )
+        val parts = inputPartitions(df)
         assert(parts.length > 1)
         assert(parts.forall(_.filterExpr.exists(_.startsWith("(`id` "))))
       }
+      checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
       val e = intercept[IllegalArgumentException] {
         inputPartitions(spark.read.option(READ_SPLIT_STRATEGY.key, "rangeSplit").table(s"$db.$tbl"))
       }
