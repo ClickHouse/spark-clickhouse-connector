@@ -36,6 +36,7 @@ case class UserAnalyticsEvent(
   format: String,
   engine: String,
   convertLocal: Boolean,
+  readSplitStrategy: Option[String],
   serverVersion: Option[String],
   streaming: Boolean
 ) {
@@ -64,6 +65,7 @@ case class UserAnalyticsEvent(
       "wire_format" -> format,
       "table_engine" -> engine,
       "convert_local" -> convertLocal.toString,
+      "read_split_strategy" -> readSplitStrategy.getOrElse(UNKNOWN),
       "run_type" -> (if (isTestRun) "test" else UNKNOWN),
       "execution_mode" -> (if (streaming) "streaming" else UNKNOWN),
       "managed_platform" -> (runtimeFromStack orElse runtimeFromEnvironment).map(_.toLowerCase).getOrElse(UNKNOWN),
