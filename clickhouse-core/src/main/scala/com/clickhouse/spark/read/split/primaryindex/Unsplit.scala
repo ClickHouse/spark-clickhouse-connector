@@ -20,5 +20,8 @@ sealed trait Unsplit
 /** The maximum parallelism leaves the table one task, so its index is not read. */
 case object LimitedToOneTask extends Unsplit
 
+/** The rows read are one task's at most, so there is nothing to cut. */
+case object FitsOneTask extends Unsplit
+
 /** Why a table can't be split by its primary key, with the failure when planning threw. */
 case class NotSplittable(reason: String, cause: Option[Throwable] = None) extends Unsplit

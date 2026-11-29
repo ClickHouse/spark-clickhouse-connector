@@ -33,8 +33,8 @@ object PrimaryKeyRangePlanner {
 
   /**
    * Splits `table` into ranges of its primary key holding about the same number of rows, cut from the primary index
-   * without reading data: two at least, as many as `settings` size it to. Or why the table can't be split by its
-   * primary key.
+   * without reading data: two at least, as many as `settings` size it to. Or why the table is read in one task: its
+   * rows fit one, or it can't be split by its primary key.
    *
    * @param tableColumns
    *   every column with its ClickHouse type, telling key columns from key expressions
@@ -46,7 +46,7 @@ object PrimaryKeyRangePlanner {
     tableColumns: Map[String, String],
     pushedFilters: Seq[PushedFilter],
     settings: PrimaryIndexSplitSettings
-  )(implicit nodeClient: NodeClient): Either[NotSplittable, Seq[PrimaryKeyRange]] =
+  )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[PrimaryKeyRange]] =
     try
       for {
         primaryKey <- getPrimaryKey(table, tableColumns)
@@ -120,14 +120,14 @@ object PrimaryKeyRangePlanner {
 
   /**
    * The keys to cut at, in key order, read from the primary index. The smallest is dropped, as cutting there would
-   * leave the first range empty.
+   * leave the first range empty. Without a second slice the rows read fit one task.
    */
   private def getCutPoints(
     table: TableSpec,
     primaryKey: Seq[PrimaryKeyEntry],
     primaryIndexConditions: Seq[String],
     settings: PrimaryIndexSplitSettings
-  )(implicit nodeClient: NodeClient): Either[NotSplittable, Seq[Seq[String]]] = {
+  )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[Seq[String]]] = {
     val firstKeyOfEachSlice = nodeClient
       .syncQueryAndCheckOutputJSONCompactEachRowWithNamesAndTypes(
         cutsQuery(table, primaryKey, primaryIndexConditions, settings)
@@ -141,7 +141,9 @@ object PrimaryKeyRangePlanner {
       .drop(1)
       // a cut point is pasted into the query of two tasks, so a very long value would bloat those queries
       .filterNot(isTooLong)
-    check(cutPoints.nonEmpty, "the primary index yields no cut point within the filters").map(_ => cutPoints)
+    // one slice at most: a single granule, or no more rows than the settings give a task
+    if (firstKeyOfEachSlice.length <= 1) Left(FitsOneTask)
+    else check(cutPoints.nonEmpty, "the primary index yields no cut point within the filters").map(_ => cutPoints)
   }
 
   // a key read from the index as SQL literals, each value written as its primary key entry's type needs

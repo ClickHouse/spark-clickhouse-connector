@@ -18,10 +18,12 @@ import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseProvider, Clic
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.split.primaryindex.{
+  FitsOneTask,
   NotSplittable,
   PrimaryIndexSplitSettings,
   PrimaryKeyRange,
-  PrimaryKeyRangePlanner
+  PrimaryKeyRangePlanner,
+  Unsplit
 }
 import com.clickhouse.spark.spec.TableSpec
 import org.scalatest.funsuite.AnyFunSuite
@@ -210,9 +212,15 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     }
   }
 
-  test("an empty table is not split") {
-    withTable(mergeTree("(k UInt64)", "ORDER BY k"), "SELECT number FROM numbers(0)") { table =>
-      assert(table.plan(8) === Left(NotSplittable(noCutPoint)))
+  test("rows that fit one task are not split, which is not a failure to split") {
+    // no granule, one granule, and filters keeping one granule of many
+    Seq(0, granule).foreach { n =>
+      withTable(mergeTree("(k UInt64)", "ORDER BY k"), s"SELECT number FROM numbers($n)") { table =>
+        assert(table.plan(8) === Left(FitsOneTask), n)
+      }
+    }
+    withTable(mergeTree("(k UInt64)", "ORDER BY k"), s"SELECT number FROM numbers($rows)") { table =>
+      assert(table.plan(8, PushedFilter.Compare("k", PushedFilter.Op.Eq, "0")) === Left(FitsOneTask))
     }
   }
 
@@ -272,10 +280,10 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     private def sized(slices: Int): PrimaryIndexSplitSettings =
       PrimaryIndexSplitSettings(atLeast = slices, targetRowsPerTask = Long.MaxValue, maxParallelism = None)
 
-    def plan(slices: Int, filters: PushedFilter*): Either[NotSplittable, Seq[PrimaryKeyRange]] =
+    def plan(slices: Int, filters: PushedFilter*): Either[Unsplit, Seq[PrimaryKeyRange]] =
       plan(sized(slices), filters: _*)
 
-    def plan(settings: PrimaryIndexSplitSettings, filters: PushedFilter*): Either[NotSplittable, Seq[PrimaryKeyRange]] =
+    def plan(settings: PrimaryIndexSplitSettings, filters: PushedFilter*): Either[Unsplit, Seq[PrimaryKeyRange]] =
       PrimaryKeyRangePlanner.plan(spec, columns, filters, settings)
 
     // the planned ranges of a table that must be splittable

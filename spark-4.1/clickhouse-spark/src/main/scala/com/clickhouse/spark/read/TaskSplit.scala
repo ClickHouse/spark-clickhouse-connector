@@ -15,7 +15,7 @@
 package com.clickhouse.spark.read
 
 import com.clickhouse.spark.read.split.partition.TablePartition
-import com.clickhouse.spark.read.split.primaryindex.{LimitedToOneTask, NotSplittable, TableKeyRanges}
+import com.clickhouse.spark.read.split.primaryindex.{FitsOneTask, LimitedToOneTask, NotSplittable, TableKeyRanges}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 
 /** How a read is split into tasks. Every task's table, nodes and filter follow from it alone. */
@@ -51,6 +51,7 @@ object TaskSplit {
     case object Chosen extends Intended(s"${READ_TASK_SPLIT_STRATEGY.key} is $TASK_SPLIT_STRATEGY_ONE_TASK")
     case object GlobalAggregate extends Intended("an aggregation is pushed down without GROUP BY")
     case object MaxParallelismOne extends Intended(s"${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} is 1")
+    case object RowsFitOneTask extends Intended("the primary index sizes the rows read to one task")
     case object DistributedPartitions extends Fallback(
           "the partitions of a Distributed table can't be listed through its engine; " +
             s"${READ_DISTRIBUTED_CONVERT_LOCAL.key} reads it by shard and partition"
@@ -71,11 +72,11 @@ object TaskSplit {
 
   /**
    * One task per key range of every table in `tableKeyRanges`: the table read, or every shard's local table for a
-   * Distributed table. One task when the only table is not split.
+   * Distributed table. One task when the only table can't be split or fits one task.
    */
   def byPrimaryIndex(tableKeyRanges: Seq[TableKeyRanges]): TaskSplit = tableKeyRanges match {
     case Seq(TableKeyRanges(_, _, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why))
-    case Seq(TableKeyRanges(_, _, Left(LimitedToOneTask))) => OneTask(MaxParallelismOne)
+    case Seq(TableKeyRanges(_, _, Left(FitsOneTask))) => OneTask(RowsFitOneTask)
     case _ => PrimaryIndexSplit(tableKeyRanges)
   }
 
@@ -106,6 +107,7 @@ object TaskSplit {
           why match {
             case LimitedToOneTask =>
               SplitLog.Info(s"$shards: ${READ_PRIMARY_INDEX_SPLIT_MAX_PARALLELISM.key} leaves one task per shard")
+            case FitsOneTask => SplitLog.Info(s"$shards: ${RowsFitOneTask.message}")
             case NotSplittable(reason, cause) => SplitLog.Warn(s"$shards, $slow: $reason", cause)
           }
         }
