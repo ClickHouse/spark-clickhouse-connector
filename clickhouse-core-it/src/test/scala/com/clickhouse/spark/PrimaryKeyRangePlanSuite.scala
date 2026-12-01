@@ -291,8 +291,6 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
   }
 
   test("a key expression is not cut on under a session time zone other than the server's") {
-    // on Cloud a new connection may reach a replica whose mergeTreeIndex lacks the insert yet
-    assume(!isCloud)
     // for a DateTime without a zone, toStartOfDay follows session_timezone in a task, while the index holds it in
     // the server's zone: cut on it, the rows near a cut would be in no range
     withTable(
@@ -521,7 +519,11 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     if (isCloud) Thread.sleep(1000)
     try {
       client.syncQueryAndCheckOutputJSONEachRow(s"INSERT INTO `default`.`$name` $select")
-      f(Table(name))
+      val table = Table(name)
+      // each Cloud query may reach another replica, and mergeTreeIndex ignores select_sequential_consistency
+      if (isCloud && table.spec.engine.endsWith("MergeTree"))
+        client.syncQueryAndCheckOutputJSONEachRow(s"SYSTEM SYNC REPLICA ON CLUSTER default `default`.`$name`")
+      f(table)
     } finally client.syncQueryAndCheckOutputJSONEachRow(s"DROP TABLE IF EXISTS `default`.`$name`")
   }
 }
