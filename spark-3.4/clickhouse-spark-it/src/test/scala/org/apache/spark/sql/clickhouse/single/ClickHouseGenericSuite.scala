@@ -458,36 +458,15 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
            |""".stripMargin
       ).collect()
 
-      // Tag the query so we can pull it from system.query_log by log_comment.
-      val topNLogTag = java.util.UUID.randomUUID().toString
-      withSQLConf(READ_SETTINGS_KEY -> readSettingsWith(s"log_comment='$topNLogTag'")) {
-        checkAnswer(
-          spark.sql(s"SELECT interval FROM $actualDb.$actualTbl ORDER BY interval DESC NULLS LAST LIMIT 2"),
-          Seq(Row(40L), Row(30L))
-        )
-      }
-
-      runClickHouseSQL(
-        if (isCloud) "SYSTEM FLUSH LOGS ON CLUSTER 'default'"
-        else "SYSTEM FLUSH LOGS"
-      ).collect()
-      val queryLogRef =
-        if (isCloud) "clusterAllReplicas('default', system, query_log)"
-        else "system.query_log"
-      val recentQueries = runClickHouseSQL(
-        s"""SELECT query FROM $queryLogRef
-           |WHERE type = 'QueryFinish'
-           |  AND log_comment = '$topNLogTag'
-           |ORDER BY event_time DESC
-           |LIMIT 5""".stripMargin
-      ).collect().map(_.getString(0))
-      val pushedTopN = recentQueries.exists { q =>
-        q.contains("ORDER BY `interval` DESC NULLS LAST") && q.contains("LIMIT 2")
-      }
+      val topN = spark.sql(s"SELECT interval FROM $actualDb.$actualTbl ORDER BY interval DESC NULLS LAST LIMIT 2")
+      checkAnswer(topN, Seq(Row(40L), Row(30L)))
+      val topNQueries = scanQueries(topN)
       assert(
-        pushedTopN,
+        topNQueries.nonEmpty && topNQueries.forall { q =>
+          q.contains("ORDER BY `interval` DESC NULLS LAST") && q.contains("LIMIT 2")
+        },
         "Pushed query should include 'ORDER BY `interval` DESC NULLS LAST' and 'LIMIT 2'. " +
-          s"Recent queries: ${recentQueries.mkString("; ")}"
+          s"Scan queries: ${topNQueries.mkString("; ")}"
       )
 
       checkAnswer(
@@ -664,16 +643,6 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
         runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (2, 2)")
       }
     }
-  }
-
-  /** The SQL the first ClickHouse scan task of `df` would send, as the reader builds it. */
-  private def scanQuery(df: DataFrame): String = {
-    val scan = df.queryExecution.sparkPlan.collectFirst { case s: BatchScanExec => s.scan }
-      .getOrElse(fail(s"no ClickHouse scan in ${df.queryExecution.sparkPlan}"))
-      .asInstanceOf[ClickHouseBatchScan]
-    val reader = scan.createReader(scan.planInputPartitions.head).asInstanceOf[ClickHouseReader[_]]
-    try reader.scanQuery
-    finally reader.close()
   }
 
   test("a pushed-down aggregate over no matching rows is not the empty-set value") {

@@ -15,8 +15,11 @@
 package org.apache.spark.sql.clickhouse.single
 
 import com.clickhouse.spark.base.{ClickHouseProvider, ClickHouseSingleMixIn, RetryUtils}
+import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseReader}
 import org.apache.spark.SparkConf
+import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.clickhouse.SparkTest
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.functions.month
 import org.apache.spark.sql.types.StructType
 import org.scalatest.BeforeAndAfterAll
@@ -48,6 +51,26 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider
    */
   protected def eventuallyOnCloud(body: => Unit): Unit =
     if (isCloud) eventually(timeout(15.seconds), interval(500.millis))(body) else body
+
+  /**
+   * The SQL each ClickHouse scan task of `df` would send, as the reader builds it, with whitespace collapsed. Tests
+   * check pushed-down SQL here rather than in `system.query_log`: reading the log back needs `SYSTEM FLUSH LOGS`,
+   * which on the shared Cloud service writes a part to every system log table on every replica.
+   */
+  protected def scanQueries(df: DataFrame): Seq[String] = {
+    val scan = df.queryExecution.sparkPlan.collectFirst { case s: BatchScanExec => s.scan }
+      .getOrElse(fail(s"no ClickHouse scan in ${df.queryExecution.sparkPlan}"))
+      .asInstanceOf[ClickHouseBatchScan]
+    scan.planInputPartitions.toSeq.map { partition =>
+      val reader = scan.createReader(partition).asInstanceOf[ClickHouseReader[_]]
+      try reader.scanQuery.replaceAll("\\s+", " ").trim
+      finally reader.close()
+    }
+  }
+
+  /** The SQL the first ClickHouse scan task of `df` would send. */
+  protected def scanQuery(df: DataFrame): String =
+    scanQueries(df).headOption.getOrElse(fail(s"no scan task in ${df.queryExecution.sparkPlan}"))
 
   override def beforeAll(): Unit = {
     super.beforeAll()

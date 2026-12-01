@@ -12,6 +12,16 @@
  * limitations under the License.
  */
 
+// Resolve the plugins' own dependencies (groovy, ant, jgit, ...) from the Maven Central mirror. Listing only the Plugin
+// Portal made CI fail with "Could not find <dep>.jar ... Searched in plugins.gradle.org/m2" when the portal could not
+// serve a Maven Central artifact; Gradle doesn't try another repository once one has served the module's metadata.
+pluginManagement {
+    repositories {
+        maven { url = providers.gradleProperty("mavenCentralMirror").get() }
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = 'spark-clickhouse-connector'
 
 include ":clickhouse-core"
