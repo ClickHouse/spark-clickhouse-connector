@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- Bumped commons-codec to 1.23.0 (CVE-2026-119078) and commons-lang3 to 3.18.0 (CVE-2025-48924). The runtime jars bundle commons-codec unrelocated, so Spark's own copy still takes precedence unless `userClassPathFirst` is set; commons-lang3 is not bundled (Spark provides it). Applies to all Spark profiles (3.3/3.4/3.5/4.0/4.1/4.2).
+- Bumped commons-codec to 1.23.0 (CVE-2026-119078) and commons-lang3 to 3.18.0 (CVE-2025-48924). The runtime jars bundle commons-codec unrelocated, so Spark's own copy still takes precedence unless `userClassPathFirst` is set; commons-lang3 is not bundled (Spark provides it) ([#628](https://github.com/ClickHouse/spark-clickhouse-connector/pull/628)). Applies to all Spark profiles (3.3/3.4/3.5/4.0/4.1/4.2).
 
 ### Fixed
 - Pushed-down timestamp filters are now sent as UTC-typed literals (`toDateTime64('<UTC>', 6, 'UTC')` for comparisons, `toDateTime('<UTC>', 'UTC')` in `IN` lists) instead of plain text in the JVM default zone, so rows are no longer silently missing or extra when the JVM zone, the catalog zone (`spark.clickhouse.tz`) or the column's own zone (e.g. `DateTime('Asia/Tokyo')`) differ. Sub-second and pre-1970 values keep their value; an `IN` list containing a timestamp a `DateTime` cannot hold (sub-second, before 1970 or after 2106) is left to Spark ([#609](https://github.com/ClickHouse/spark-clickhouse-connector/pull/609)). Applies to all Spark profiles (3.3/3.4/3.5/4.0/4.1/4.2).
