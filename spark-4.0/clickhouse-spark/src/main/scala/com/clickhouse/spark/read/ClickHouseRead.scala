@@ -229,16 +229,12 @@ class ClickHouseBatchScan(
   @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {
     logSplit(taskSplit)
     val tasks = taskSplit match {
-      case OneTask(_) => Seq(wholeTableTask)
+      case OneTask(_, table, nodes) => Seq(ClickHouseInputPartition(table, None, nodes))
       case PartitionSplit(partitions) => partitions.map(partitionTask)
       case PrimaryKeySplit(tableKeyRanges) => tableKeyRanges.flatMap(keyRangeTasks)
     }
     tasks.toArray
   }
-
-  // the table as it is, a Distributed table through its engine
-  private def wholeTableTask: ClickHouseInputPartition =
-    ClickHouseInputPartition(scanJob.tableSpec, None, scanJob.node)
 
   // TODO pickup preferred
   private def partitionTask(partition: TablePartition): ClickHouseInputPartition =

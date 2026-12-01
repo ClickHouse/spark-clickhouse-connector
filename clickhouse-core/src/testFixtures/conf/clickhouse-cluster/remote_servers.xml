@@ -66,5 +66,17 @@
                 </replica>
             </shard>
         </single_replica>
+        <single_shard>
+            <shard>
+                <replica>
+                    <host>clickhouse-s1r1</host>
+                    <port>9000</port>
+                </replica>
+                <replica>
+                    <host>clickhouse-s1r2</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </single_shard>
     </remote_servers>
 </clickhouse>

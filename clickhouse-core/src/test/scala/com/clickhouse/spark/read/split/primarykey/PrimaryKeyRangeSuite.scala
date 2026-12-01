@@ -31,21 +31,32 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
 
   test("a single-entry range compares the entry with each bound") {
     assert(PrimaryKeyRange(Seq("`id`"), None, None).filterExpr === None)
-    assert(PrimaryKeyRange(Seq("`id`"), Some(Seq("10")), None).filterExpr === Some("(`id` >= 10)"))
-    assert(PrimaryKeyRange(Seq("`id`"), None, Some(Seq("20"))).filterExpr === Some("(`id` < 20)"))
+    assert(PrimaryKeyRange(Seq("`id`"), Some(Seq("10")), None).filterExpr ===
+      Some("(`id` >= 10) AND NOT (isNull(`id`))"))
+    assert(PrimaryKeyRange(Seq("`id`"), None, Some(Seq("20"))).filterExpr === Some("(`id` < 20 OR isNull(`id`))"))
     assert(PrimaryKeyRange(Seq("`id`"), Some(Seq("10")), Some(Seq("20"))).filterExpr ===
-      Some("(`id` >= 10) AND (`id` < 20)"))
+      Some("(`id` >= 10) AND (`id` < 20) AND NOT (isNull(`id`))"))
   }
 
-  test("a multi-entry range compares the entries lexicographically, expressions in parentheses") {
+  test("the range without a lower bound takes the rows with a NULL key entry, and the others leave them out") {
+    val key = Seq("`a`", "toStartOfHour(`ts`)")
+    assert(PrimaryKeyRange(key, None, Some(Seq("4", "5"))).filterExpr ===
+      Some("(`a` < 4 OR (`a` = 4 AND toStartOfHour(`ts`) < 5) OR isNull(`a`) OR isNull(toStartOfHour(`ts`)))"))
+    assert(PrimaryKeyRange(key, Some(Seq("4", "5")), None).filterExpr ===
+      Some("(`a` > 4 OR (`a` = 4 AND toStartOfHour(`ts`) >= 5)) AND NOT (isNull(`a`) OR isNull(toStartOfHour(`ts`)))"))
+  }
+
+  test("a multi-entry range compares the entries lexicographically, an expression as its call") {
     assert(PrimaryKeyRange(Seq("`a`", "`b`"), Some(Seq("1", "2")), None).filterExpr ===
-      Some("(`a` > 1 OR (`a` = 1 AND `b` >= 2))"))
+      Some("(`a` > 1 OR (`a` = 1 AND `b` >= 2)) AND NOT (isNull(`a`) OR isNull(`b`))"))
     assert(PrimaryKeyRange(Seq("`a`", "`b`", "`c`"), Some(Seq("1", "2", "3")), Some(Seq("4", "5", "6"))).filterExpr ===
       Some("(`a` > 1 OR (`a` = 1 AND (`b` > 2 OR (`b` = 2 AND `c` >= 3)))) AND " +
-        "(`a` < 4 OR (`a` = 4 AND (`b` < 5 OR (`b` = 5 AND `c` < 6))))"))
+        "(`a` < 4 OR (`a` = 4 AND (`b` < 5 OR (`b` = 5 AND `c` < 6)))) AND " +
+        "NOT (isNull(`a`) OR isNull(`b`) OR isNull(`c`))"))
     val hour = "toDateTime('2024-01-05 10:00:00', 'UTC')"
-    assert(PrimaryKeyRange(Seq("(toStartOfHour(ts))", "`id`"), Some(Seq(hour, "7")), None).filterExpr ===
-      Some(s"((toStartOfHour(ts)) > $hour OR ((toStartOfHour(ts)) = $hour AND `id` >= 7))"))
+    assert(PrimaryKeyRange(Seq("toStartOfHour(`ts`)", "`id`"), Some(Seq(hour, "7")), None).filterExpr ===
+      Some(s"(toStartOfHour(`ts`) > $hour OR (toStartOfHour(`ts`) = $hour AND `id` >= 7)) AND " +
+        "NOT (isNull(toStartOfHour(`ts`)) OR isNull(`id`))"))
   }
 
   test("ranges are cut on integer, date, date time, string and UUID keys") {
@@ -102,7 +113,6 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     intercept[IllegalArgumentException](BytesKey.literal("0G"))
   }
 
-  private val index = Seq("part_name" -> "String", "mark_number" -> "UInt64", "rows_in_granule" -> "UInt64")
   private val columns = Map(
     "tenant" -> "String",
     "ts" -> "DateTime",
@@ -113,57 +123,153 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
   )
   private val hourOfTs = MonotonicPrimaryKeyFunction("ts", "DateTime", "toStartOfHour(", ")")
 
-  test("the split key is the primary key prefix of supported types, columns and expressions alike") {
-    val key = Seq("tenant", "ts", "id")
-    assert(splittableKeyPrefix(
-      index ++ Seq("tenant" -> "String", "ts" -> "DateTime", "id" -> "UInt64"),
-      key,
-      columns
-    ) ===
-      Seq(
+  test("a list of expressions is split at its commas outside parentheses, square brackets and quotes") {
+    // arguments as the primary index names them: an array, a string holding a comma and a parenthesis, a tuple
+    assert(SqlText.splitAtTopLevelCommas("id, [a, b], concat(s, ', ('), (a, b), a") ===
+      Some(Seq("id", "[a, b]", "concat(s, ', (')", "(a, b)", "a")))
+    // an index into an array, a quoted name holding a comma, an escaped quote
+    assert(SqlText.splitAtTopLevelCommas("arr[f(1, 2)], `a,b`, 'it\\'s, so'") ===
+      Some(Seq("arr[f(1, 2)]", "`a,b`", "'it\\'s, so'")))
+    assert(SqlText.splitAtTopLevelCommas("id") === Some(Seq("id")))
+    Seq("a, [b", "a], b", "f(a, b", "a), b", "'a, b").foreach { unbalanced =>
+      assert(SqlText.splitAtTopLevelCommas(unbalanced) === None, unbalanced)
+    }
+  }
+
+  private def fromIndexName(name: String, tableColumns: Set[String] = columns.keySet): Option[String] =
+    PrimaryKeyExpression.fromIndexName(name, tableColumns)
+
+  test("the SQL of a key expression is rebuilt from its index name, its table columns back-quoted") {
+    assert(fromIndexName("plus(id, 1)") === Some("plus(`id`, 1)"))
+    assert(fromIndexName("toStartOfHour(event time)") === Some("toStartOfHour(`event time`)"))
+    assert(fromIndexName("toStartOfInterval(ts, toIntervalHour(1), 'UTC')") ===
+      Some("toStartOfInterval(`ts`, toIntervalHour(1), 'UTC')"))
+    // any function; a negative and a fractional number; a string holding a comma, a parenthesis and a quote
+    assert(fromIndexName("anyFunction(id, -1, 0.5, concat(s, ', (', 'it\\'s'))") ===
+      Some("anyFunction(`id`, -1, 0.5, concat(`s`, ', (', 'it\\'s'))"))
+    // floats as ClickHouse writes them: 1.0, 1e3, 1.5e-7, 1e23
+    assert(fromIndexName("f(id, 1., 1000., 1.5e-7, 1e23, -0.)") === Some("f(`id`, 1., 1000., 1.5e-7, 1e23, -0.)"))
+    // a string of any length
+    val long = "'" + "x" * 100000 + "'"
+    assert(fromIndexName(s"position(s, $long)") === Some(s"position(`s`, $long)"))
+    // not a call, and arguments that are none of a table column, a number, a string or such a call:
+    // a tuple element, an unknown column, an array, a tuple, a literal written as a word, the variable of a lambda
+    Seq(
+      "id",
+      "tup.x",
+      "plus(other, 1)",
+      "has([1, 2], id)",
+      "in(id, (1, 2))",
+      "ifNull(id, true)",
+      "ifNull(id, NULL)",
+      "arrayMap(lambda(tuple(x), plus(x, 1)), arr)",
+      "plus(id, 1",
+      "plus(id, 1))"
+    ).foreach(name => assert(fromIndexName(name) === None, name))
+  }
+
+  test("numbers and strings are told as ClickHouse writes them") {
+    Seq("1", "-1", "0.5", "1.", "1000.", "-0.", "1.5e-7", "1e23", "''", "'a'", "'it\\'s'", "'a\\\\'", "'a, (b'")
+      .foreach(literal => assert(SqlText.isLiteral(literal), literal))
+    Seq("", "a", "1x", ".5", "1.2.3", "e5", "-", "true", "NULL", "[1, 2]", "(1, 2)", "'", "'a", "a'", "'a'b'", "'a\\'")
+      .foreach(other => assert(!SqlText.isLiteral(other), other))
+  }
+
+  test("a name that does not tell what an argument is, is not rebuilt") {
+    // a column named as a number or a string is written as that literal is
+    assert(fromIndexName("plus(1, id)", Set("id")) === Some("plus(1, `id`)"))
+    assert(fromIndexName("plus(1, id)", Set("id", "1")) === None)
+    assert(fromIndexName("concat('x', s)", Set("s", "'x'")) === None)
+    // so is a column named as any other literal: a float, a word, a tuple, an array
+    assert(fromIndexName("plus(id, 1.)", Set("id", "1.")) === None)
+    assert(fromIndexName("ifNull(id, true)", Set("id", "true")) === None)
+    assert(fromIndexName("in(id, (1, 2))", Set("id", "(1, 2)")) === None)
+    assert(fromIndexName("has([1, 2], id)", Set("id", "[1, 2]")) === None)
+    // a column named as a call is written as that call is, whether or not the call can be rebuilt
+    assert(fromIndexName("toYear(toDate(ts))", Set("toDate(ts)")) === None)
+    assert(fromIndexName("toYear(toDate(ts))", Set("toDate(ts)", "ts")) === None)
+    assert(fromIndexName("toUInt32(toYear(toDate(ts)))", Set("ts", "toDate(ts)", "toYear(toDate(ts))")) === None)
+    assert(fromIndexName("plus(in(a, (1, 2)), a)", Set("a", "in(a, (1, 2))")) === None)
+    // a column name the SQL can't back-quote
+    assert(fromIndexName("plus(a\\, 1)", Set("a\\")) === None)
+    assert(fromIndexName("plus(a`b`c, 1)", Set("a`b`c")) === None)
+    // a column name holding a comma, or starting with a space, hides where the arguments end
+    assert(fromIndexName("cityHash64(a, b)", Set("a", "b")) === Some("cityHash64(`a`, `b`)"))
+    assert(fromIndexName("cityHash64(a, b)", Set("a", "b", "a, b")) === None)
+    assert(fromIndexName("negate( x)", Set("x", " x")) === None)
+    // such a column outside the name does not matter
+    assert(fromIndexName("cityHash64(a, b)", Set("a", "b", "c, d")) === Some("cityHash64(`a`, `b`)"))
+  }
+
+  test("the split key is the primary key prefix ranges can be cut on, columns and expressions alike") {
+    assert(splittableKeyPrefix(Seq("tenant" -> "String", "ts" -> "DateTime", "id" -> "UInt64"), columns) ===
+      Right(Seq(
         ColumnEntry("tenant", BytesKey),
         ColumnEntry("ts", DateTimeKey(None)),
         ColumnEntry("id", IntegerKey)
-      ))
-    val byHour = Seq("toStartOfHour(ts)", "id")
-    assert(splittableKeyPrefix(index ++ Seq("toStartOfHour(ts)" -> "DateTime", "id" -> "UInt64"), byHour, columns) ===
-      Seq(
-        MonotonicEntry("toStartOfHour(ts)", "(toStartOfHour(ts))", DateTimeKey(None), hourOfTs),
+      )))
+    assert(splittableKeyPrefix(Seq("toStartOfHour(ts)" -> "DateTime", "id" -> "UInt64"), columns) ===
+      Right(Seq(
+        MonotonicEntry("toStartOfHour(ts)", "toStartOfHour(`ts`)", DateTimeKey(None), hourOfTs),
         ColumnEntry("id", IntegerKey)
-      ))
-    assert(splittableKeyPrefix(index ++ Seq("cityHash64(id)" -> "UInt64"), Seq("cityHash64(id)"), columns) ===
-      Seq(OpaqueEntry("cityHash64(id)", "(cityHash64(id))", IntegerKey)))
-    assert(splittableKeyPrefix(
-      index ++ Seq("id" -> "UInt64", "score" -> "Float64", "ts" -> "DateTime"),
-      key,
-      columns
-    ) ===
-      Seq(ColumnEntry("id", IntegerKey)))
-    assert(splittableKeyPrefix(index ++ Seq("score" -> "Nullable(Int32)"), Seq("score"), columns).isEmpty)
-    assert(splittableKeyPrefix(index, Nil, columns).isEmpty)
+      )))
+    assert(splittableKeyPrefix(Seq("cityHash64(id)" -> "UInt64"), columns) ===
+      Right(Seq(UndeterminedEntry("cityHash64(id)", "cityHash64(`id`)", IntegerKey))))
+    // only the names pair an index column with its SQL, whatever the order of the columns
+    assert(splittableKeyPrefix(Seq("plus(id, 1)" -> "UInt64", "toYear(ts)" -> "UInt16"), columns).map(_.map(_.sql)) ===
+      Right(Seq("plus(`id`, 1)", "toYear(`ts`)")))
+    assert(splittableKeyPrefix(Seq("toYear(ts)" -> "UInt16", "plus(id, 1)" -> "UInt64"), columns).map(_.map(_.sql)) ===
+      Right(Seq("toYear(`ts`)", "plus(`id`, 1)")))
   }
 
-  test("an expression is spelled as ClickHouse formats the primary key, the index naming it unquoted") {
-    // mergeTreeIndex calls the column `toStartOfHour(event time)`; only the primary key's spelling is valid SQL
+  test("the split key ends at the first entry of an unsupported type, or whose name is not rebuilt") {
+    val id = ColumnEntry("id", IntegerKey)
+    assert(splittableKeyPrefix(Seq("id" -> "UInt64", "score" -> "Float64", "ts" -> "DateTime"), columns) ===
+      Right(Seq(id)))
+    assert(splittableKeyPrefix(Seq("id" -> "UInt64", "has([1, 2], id)" -> "UInt8", "ts" -> "DateTime"), columns) ===
+      Right(Seq(id)))
+    // a column named as a call: the name does not tell which of the two the index holds
+    val named = columns + ("toDate(ts)" -> "Date")
+    assert(splittableKeyPrefix(Seq("id" -> "UInt64", "toDate(ts)" -> "Date"), named) === Right(Seq(id)))
+    assert(splittableKeyPrefix(Seq("id" -> "UInt64", "toDate(ts)" -> "Date"), named - "ts") === Right(Seq(id)))
+    // an expression aliased as a column, `assumeNotNull(x) AS x`: the index column is of the expression's type
+    val nullable = Map("id" -> "UInt64", "x" -> "Nullable(UInt32)", "n" -> "UInt32")
+    assert(splittableKeyPrefix(Seq("id" -> "UInt64", "x" -> "UInt32"), nullable) === Right(Seq(id)))
+    assert(splittableKeyPrefix(Seq("id" -> "UInt64", "n" -> "String"), nullable) === Right(Seq(id)))
+    // a column of the same key type, declared otherwise: as a Distributed table may declare its local table's column
+    assert(splittableKeyPrefix(Seq("tenant" -> "LowCardinality(String)"), columns) ===
+      Right(Seq(ColumnEntry("tenant", BytesKey))))
+    // the first entry: the table has no split key, for that reason
+    assert(splittableKeyPrefix(Seq("score" -> "Nullable(Int32)", "id" -> "UInt64"), columns) === Left(UnsupportedType))
+    assert(splittableKeyPrefix(Seq("has([1, 2], id)" -> "UInt8", "id" -> "UInt64"), columns) ===
+      Left(NameNotRebuilt("has([1, 2], id)")))
+    assert(splittableKeyPrefix(Seq("toDate(ts)" -> "Date"), named) === Left(NameNotRebuilt("toDate(ts)")))
+    assert(splittableKeyPrefix(Seq("x" -> "UInt32", "id" -> "UInt64"), nullable) === Left(NameNotRebuilt("x")))
+    // the type is looked at first
+    assert(splittableKeyPrefix(Seq("array(id, id)" -> "Array(UInt64)"), columns) === Left(UnsupportedType))
+  }
+
+  test("an expression is written as the call its index name rebuilds to, the index naming it unquoted") {
+    // mergeTreeIndex calls the column `toStartOfHour(event time)`, which is not valid SQL
     val entries = splittableKeyPrefix(
-      index ++ Seq("toStartOfHour(event time)" -> "DateTime", "id" -> "UInt64"),
-      Seq("toStartOfHour(`event time`)", "id"),
+      Seq("toStartOfHour(event time)" -> "DateTime", "id" -> "UInt64"),
       columns
-    )
-    assert(entries.map(_.sql) === Seq("(toStartOfHour(`event time`))", "`id`"))
-    // an operator that binds looser than a comparison stays one operand of a range bound
-    val flags = splittableKeyPrefix(index ++ Seq("and(a, b)" -> "UInt8"), Seq("a AND b"), columns)
-    assert(PrimaryKeyRange(flags.map(_.sql), Some(Seq("1")), None).filterExpr === Some("((a AND b) >= 1)"))
+    ).fold(whyNot => fail(s"Not cut on: $whyNot"), identity)
+    assert(entries.map(_.sql) === Seq("toStartOfHour(`event time`)", "`id`"))
     assert(entries.head.identifier === "`toStartOfHour(event time)`")
     assert(entries.head === MonotonicEntry(
       "toStartOfHour(event time)",
-      "(toStartOfHour(`event time`))",
+      "toStartOfHour(`event time`)",
       DateTimeKey(None),
       MonotonicPrimaryKeyFunction("event time", "DateTime", "toStartOfHour(", ")")
     ))
+    // the index names an operator as its function, so a range bound compares the entry without parentheses
+    val sum = splittableKeyPrefix(Seq("plus(id, 1)" -> "UInt64"), columns).fold(_ => Nil, _.map(_.sql))
+    assert(PrimaryKeyRange(sum, Some(Seq("5")), None).filterExpr ===
+      Some("(plus(`id`, 1) >= 5) AND NOT (isNull(plus(`id`, 1)))"))
     // a String-typed function result follows string order, so a filter on its column can't place the cuts
-    assert(splittableKeyPrefix(index ++ Seq("toString(ts)" -> "String"), Seq("toString(ts)"), columns) ===
-      Seq(OpaqueEntry("toString(ts)", "(toString(ts))", BytesKey)))
+    assert(splittableKeyPrefix(Seq("toString(ts)" -> "String"), columns) ===
+      Right(Seq(UndeterminedEntry("toString(ts)", "toString(`ts`)", BytesKey))))
   }
 
   test("a monotonic time function is monotonic over a date, time or integer column") {
@@ -260,7 +366,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       PushedFilter.Other("`tenant` = `value`", Set("tenant", "value"))
     )
     assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings) ===
-      """SELECT hex(`tenant`), toString(`ts`, 'UTC')
+      """SELECT hex(`tenant`) AS `tenant`, toString(`ts`, 'UTC') AS `ts`, timezone() AS _session_time_zone, serverTimezone() AS _server_time_zone
         |FROM (
         |  SELECT `tenant`, `ts`,
         |    sum(rows_in_granule) OVER (ORDER BY `tenant`, `ts` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
@@ -280,7 +386,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
 
   test("a filter on the column of a monotonic time function places the cuts, strict comparisons relaxed") {
     val key = Seq(
-      MonotonicEntry("toStartOfHour(ts)", "toStartOfHour(ts)", DateTimeKey(None), hourOfTs),
+      MonotonicEntry("toStartOfHour(ts)", "toStartOfHour(`ts`)", DateTimeKey(None), hourOfTs),
       ColumnEntry("id", IntegerKey)
     )
     val filters = Seq(
@@ -291,7 +397,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       PushedFilter.Other("`ts` IS NOT NULL", Set("ts"))
     )
     assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings) ===
-      """SELECT toString(`toStartOfHour(ts)`, 'UTC'), toString(`id`)
+      """SELECT toString(`toStartOfHour(ts)`, 'UTC') AS `toStartOfHour(ts)`, toString(`id`) AS `id`, timezone() AS _session_time_zone, serverTimezone() AS _server_time_zone
         |FROM (
         |  SELECT `toStartOfHour(ts)`, `id`,
         |    sum(rows_in_granule) OVER (ORDER BY `toStartOfHour(ts)`, `id` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)

@@ -24,7 +24,7 @@ import com.clickhouse.spark.read.split.primarykey.{
   PrimaryKeyRange,
   TableKeyRanges
 }
-import com.clickhouse.spark.spec.{NodeSpec, PartitionSpec}
+import com.clickhouse.spark.spec.{NoPartitionSpec, NodeSpec, PartitionSpec, ReplicaSpec, ShardSpec}
 import com.clickhouse.spark.spec.TableSpecs.tableSpec
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -42,8 +42,8 @@ class TaskSplitSuite extends AnyFunSuite {
 
   test("byPrimaryKey splits by the planned ranges, or is one task for the planner's reason") {
     assert(byPrimaryKey(Seq(split)) === PrimaryKeySplit(Seq(split)))
-    assert(byPrimaryKey(Seq(unsplit)) === OneTask(NoKeyRanges(why)))
-    assert(byPrimaryKey(Seq(fits)) === OneTask(RowsFitOneTask))
+    assert(byPrimaryKey(Seq(unsplit)) === OneTask(NoKeyRanges(why), unsplit.table, unsplit.nodes))
+    assert(byPrimaryKey(Seq(fits)) === OneTask(RowsFitOneTask, fits.table, fits.nodes))
   }
 
   test("byPrimaryKey splits a Distributed table shard by shard, an unsplit shard one task") {
@@ -54,10 +54,17 @@ class TaskSplitSuite extends AnyFunSuite {
     assert(byPrimaryKey(Seq(split, fits)) === PrimaryKeySplit(Seq(split, fits)))
   }
 
-  test("byPartition splits by the listed partitions, or is one task when at most one is listed") {
+  test("byPartition splits by the listed partitions, or is one task on the table of the only one listed") {
     assert(byPartition(twoPartitions) === PartitionSplit(twoPartitions))
-    assert(byPartition(twoPartitions.take(1)) === OneTask(SinglePartition))
-    assert(byPartition(Nil) === OneTask(SinglePartition))
+    assert(byPartition(twoPartitions.take(1)) === OneTask(SinglePartition, tableSpec(), NodeSpec("127.0.0.1")))
+  }
+
+  test("one task on the only shard of a Distributed table reads its local table on that shard") {
+    val local = tableSpec(name = "local")
+    val shard = ShardSpec(1, 1, Array(ReplicaSpec(1, NodeSpec("10.0.0.1"))))
+    assert(byPartition(Seq(TablePartition(local, shard, NoPartitionSpec, idRange = None))) ===
+      OneTask(SinglePartition, local, shard))
+    assert(byPrimaryKey(Seq(TableKeyRanges(local, shard, Left(FitsOneTask)))) === OneTask(RowsFitOneTask, local, shard))
   }
 
   test("describe warns about a shard that can't be split, not about one whose rows fit one task") {
@@ -68,7 +75,7 @@ class TaskSplitSuite extends AnyFunSuite {
       ),
       SplitLog.Info("Reading db.t in 4 tasks, one per range of (id)")
     ))
-    assert(describe(OneTask(RowsFitOneTask), "db.t") === Seq(
+    assert(describe(OneTask(RowsFitOneTask, fits.table, fits.nodes), "db.t") === Seq(
       SplitLog.Info(s"Reading db.t as one task: ${RowsFitOneTask.message}")
     ))
   }

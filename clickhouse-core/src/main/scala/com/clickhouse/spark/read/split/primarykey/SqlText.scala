@@ -17,6 +17,21 @@ package com.clickhouse.spark.read.split.primarykey
 /** Reading and writing bits of ClickHouse SQL text. */
 private[primarykey] object SqlText {
 
+  // `function(arguments)`, and a number as ClickHouse writes one: `1`, `-1`, `0.5`, `1.` for 1.0, `1.5e-7`
+  val Call = "(\\w+)\\((.*)\\)".r
+  private val Number = "-?\\d+(?:\\.\\d*)?(?:e[+-]?\\d+)?".r
+
+  /** Whether `text` is a number or a string as ClickHouse writes them. */
+  def isLiteral(text: String): Boolean = Number.pattern.matcher(text).matches || isString(text)
+
+  // quoted, a quote or a backslash inside it escaped; a loop, as a regex recurses once per character
+  private def isString(text: String): Boolean =
+    text.length > 1 && text.head == '\'' && {
+      var i = 1
+      while (i < text.length - 1 && text(i) != '\'') i += (if (text(i) == '\\') 2 else 1)
+      i == text.length - 1 && text(i) == '\''
+    }
+
   def quote(value: String): String = s"'${value.replace("\\", "\\\\").replace("'", "\\'")}'"
 
   def unquote(identifier: String): String =
@@ -24,41 +39,41 @@ private[primarykey] object SqlText {
       identifier.substring(1, identifier.length - 1)
     else identifier
 
-  // the arguments of a call, split at the commas outside parentheses and quotes; None when unbalanced
-  def splitArgs(argList: String): Option[Seq[String]] = {
-    val args = Seq.newBuilder[String]
+  // a list's expressions, split at the commas outside parentheses, square brackets and quotes; None when unbalanced
+  def splitAtTopLevelCommas(expressionList: String): Option[Seq[String]] = {
+    val expressions = Seq.newBuilder[String]
     val current = new StringBuilder
     var depth = 0
     var quote: Option[Char] = None
     var i = 0
-    while (i < argList.length && depth >= 0) {
-      val c = argList(i)
+    while (i < expressionList.length && depth >= 0) {
+      val c = expressionList(i)
       quote match {
         case Some(q) =>
           current += c
-          if (c == '\\' && i + 1 < argList.length) {
-            current += argList(i + 1)
+          if (c == '\\' && i + 1 < expressionList.length) {
+            current += expressionList(i + 1)
             i += 1
           } else if (c == q) quote = None
         case None => c match {
             case '\'' | '"' | '`' =>
               quote = Some(c)
               current += c
-            case '(' =>
+            case '(' | '[' =>
               depth += 1
               current += c
-            case ')' =>
+            case ')' | ']' =>
               depth -= 1
               current += c
             case ',' if depth == 0 =>
-              args += current.toString.trim
+              expressions += current.toString.trim
               current.clear()
             case _ => current += c
           }
       }
       i += 1
     }
-    args += current.toString.trim
-    if (depth == 0 && quote.isEmpty) Some(args.result()) else None
+    expressions += current.toString.trim
+    if (depth == 0 && quote.isEmpty) Some(expressions.result()) else None
   }
 }

@@ -17,11 +17,12 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.{ClickHouseHelper, Utils}
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
-import com.clickhouse.spark.read.TaskSplit.OneTask
+import com.clickhouse.spark.read.TaskSplit.{OneTask, OneTaskReason}
 import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primarykey.{
   LimitedToOneTask,
+  NotSplittable,
   PrimaryKeyRangePlanner,
   PrimaryKeySplitSettings,
   TableKeyRanges
@@ -33,10 +34,12 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED
 }
 
+import scala.util.control.NonFatal
+
 /** Plans the split of a read on the driver, querying ClickHouse only for what its strategy needs. */
 private[read] class TaskSplitPlanner(
   scanJob: ScanJobDescription,
-  tableColumns: Map[String, String], // every column with its ClickHouse type
+  tableColumns: Map[String, String], // every column of the table read, with its ClickHouse type
   defaultParallelism: Int // Spark's, when the read is planned
 ) extends ClickHouseHelper {
 
@@ -48,21 +51,24 @@ private[read] class TaskSplitPlanner(
 
   /** Each strategy falls back to one task on its own, never to another split, and says why. */
   def plan(): TaskSplit = scanJob.readOptions.taskSplitStrategy match {
-    case TaskSplitStrategy.NoSplit => OneTask(Chosen)
+    case TaskSplitStrategy.NoSplit => wholeTableTask(Chosen)
     case TaskSplitStrategy.ByPartition => planPartitionSplit()
     case TaskSplitStrategy.ByPrimaryKey => planPrimaryKeySplit()
   }
 
   private def planPartitionSplit(): TaskSplit =
-    if (readThroughDistributedEngine) OneTask(DistributedPartitions)
+    if (readThroughDistributedEngine) wholeTableTask(DistributedPartitions)
     else TaskSplit.byPartition(listPartitions())
 
   private def planPrimaryKeySplit(): TaskSplit = {
     val settings = primaryKeySplitSettings
-    if (settings == Tasks(1)) OneTask(TasksOne)
-    else if (readThroughDistributedEngine) OneTask(DistributedIndex)
+    if (settings == Tasks(1)) wholeTableTask(TasksOne)
+    else if (readThroughDistributedEngine) wholeTableTask(DistributedIndex)
     else TaskSplit.byPrimaryKey(planPrimaryKeyRanges(settings))
   }
+
+  // the table as it is, a Distributed table through its engine
+  private def wholeTableTask(reason: OneTaskReason): TaskSplit = OneTask(reason, scanJob.tableSpec, scanJob.node)
 
   // the size the read is set to, by tasks or by rows per task, but not both; neither set is the default tasks
   private def primaryKeySplitSettings: PrimaryKeySplitSettings =
@@ -102,9 +108,22 @@ private[read] class TaskSplitPlanner(
       val ranges =
         if (settings == Tasks(1)) Left(LimitedToOneTask)
         else Utils.tryWithResource(NodeClient(nodes.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
-          PrimaryKeyRangePlanner.plan(table, tableColumns, scanJob.filters, settings)
+          columnsOf(table).flatMap(PrimaryKeyRangePlanner.plan(table, _, scanJob.filters, settings))
         }
       TableKeyRanges(table, nodes, ranges)
     }
   }
+
+  // the columns of a split table: a shard's local table has its own, read on the shard as no other table tells them
+  private def columnsOf(table: TableSpec)(implicit
+    nodeClient: NodeClient
+  ): Either[NotSplittable, Map[String, String]] =
+    scanJob.tableEngineSpec match {
+      case _: DistributedEngineSpec =>
+        try Right(queryTableColumns(table.database, table.name).toMap)
+        catch {
+          case NonFatal(e) => Left(NotSplittable("reading the columns of the shard's local table failed", Some(e)))
+        }
+      case _ => Right(tableColumns)
+    }
 }

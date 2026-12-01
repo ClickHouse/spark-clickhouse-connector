@@ -16,16 +16,21 @@ package com.clickhouse.spark.read.split.primarykey
 
 /**
  * A `[lower, upper)` range of a primary key prefix, compared lexicographically. `key` holds the entries as a task's
- * filter writes them: a back-quoted column, or an expression in parentheses. A missing bound is open-ended, so the ranges
- * planned for a table cover every key value exactly once.
+ * filter writes them: a back-quoted column, or an expression as a call with its columns back-quoted. A missing bound
+ * is open-ended, so the ranges planned for a table cover every key value exactly once. A row with a NULL key entry
+ * is on neither side of a bound: the range without a lower bound takes it, and the others leave it out.
  */
 case class PrimaryKeyRange(key: Seq[String], lower: Option[Seq[String]], upper: Option[Seq[String]]) {
 
   /** The rows of the range as a WHERE conjunct. None without bounds: the whole table. */
-  def filterExpr: Option[String] = {
-    val bounds = lower.map(bound(_, ">", ">=")).toSeq ++ upper.map(bound(_, "<", "<"))
-    if (bounds.isEmpty) None else Some(bounds.map(b => s"($b)").mkString(" AND "))
+  def filterExpr: Option[String] = (lower.map(bound(_, ">", ">=")), upper.map(bound(_, "<", "<"))) match {
+    case (None, None) => None
+    case (None, Some(below)) => Some(s"($below OR $anyEntryIsNull)")
+    case (Some(atOrAbove), below) =>
+      Some((atOrAbove +: below.toSeq).map(b => s"($b)").mkString("", " AND ", s" AND NOT ($anyEntryIsNull)"))
   }
+
+  private def anyEntryIsNull: String = key.map(entry => s"isNull($entry)").mkString(" OR ")
 
   // expanded into `k1 > v1 OR (k1 = v1 AND ...)`, as ClickHouse's key analysis ignores tuple comparisons
   private def bound(values: Seq[String], op: String, lastOp: String): String = {

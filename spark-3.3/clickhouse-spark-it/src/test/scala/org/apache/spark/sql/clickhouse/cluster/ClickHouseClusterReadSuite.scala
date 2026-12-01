@@ -204,6 +204,38 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
     }
   }
 
+  test("byPrimaryKey cuts a shard's local table on a key column the Distributed table does not list") {
+    val (rows, granule) = (8000, 64)
+    autoCleanupDistTable("single_replica", "db_key_split_local", "t_dist") { (cluster, db, tbl_dist, tbl_local) =>
+      // `bucket` is a column of the local table alone: a shard is planned with its local table's columns
+      runClickHouseSQL(
+        s"""CREATE TABLE $db.$tbl_local ON CLUSTER '$cluster' (id Int64, bucket UInt32 DEFAULT id % 16)
+           |ENGINE = MergeTree() ORDER BY (bucket, id) SETTINGS index_granularity = $granule
+           |""".stripMargin
+      )
+      runClickHouseSQL(
+        s"""CREATE TABLE $db.$tbl_dist ON CLUSTER '$cluster' (id Int64)
+           |ENGINE = Distributed('$cluster', '$db', '$tbl_local', id)
+           |""".stripMargin
+      )
+      runClickHouseSQL(
+        s"INSERT INTO $db.$tbl_dist SETTINGS insert_distributed_sync = 1 SELECT number FROM numbers($rows)"
+      )
+      withSQLConf(
+        READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_BY_PRIMARY_KEY,
+        READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "8"
+      ) {
+        // 4 shards share 8 tasks: 2 key ranges of its local table each
+        val df = spark.table(s"$db.$tbl_dist")
+        val parts = inputPartitions(df)
+        assert(parts.length === 8)
+        assert(parts.forall(p => p.table.name == tbl_local && p.filterExpr.exists(_.startsWith("(`bucket` "))))
+        assert(parts.groupBy(_.candidateNodes.nodes.head).values.forall(_.length == 2))
+        checkAnswer(df, (0 until rows).map(id => Row(id.toLong)))
+      }
+    }
+  }
+
   test("runtime filter - distributed table") {
     withSimpleDistTable("single_replica", "runtime_db", "runtime_tbl", true) { (_, db, tbl_dist, _) =>
       spark.sql("set spark.clickhouse.read.runtimeFilter.enabled=false")
@@ -262,6 +294,39 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
         insert("('2021-03-03 00:00:00', 2021, 3, 7, '7'), ('2022-07-07 00:00:00', 2022, 7, 8, '8')")
         // collect the same Dataset: a new one would list system.parts again
         assert(df.collect().map(_.getLong(0)).sorted.toSeq === (1L to 8L).toList)
+      }
+    }
+  }
+
+  test("a distributed table of one shard is read from its local table on the shard when the split leaves one task") {
+    autoCleanupDistTable("single_shard", "db_one_shard", "t_dist") { (cluster, db, tbl_dist, tbl_local) =>
+      runClickHouseSQL(s"CREATE TABLE $db.$tbl_local ON CLUSTER $cluster (id Int64) ENGINE = MergeTree() ORDER BY id")
+      runClickHouseSQL(
+        s"CREATE TABLE $db.$tbl_dist ON CLUSTER $cluster AS $db.$tbl_local " +
+          s"ENGINE = Distributed('$cluster', '$db', '$tbl_local')"
+      )
+      runClickHouseSQL(
+        s"INSERT INTO $db.$tbl_dist (id) SETTINGS distributed_foreground_insert = 1 VALUES (0), (1), (2), (3)"
+      )
+      def df = spark.table(s"$db.$tbl_dist")
+      // the table each task reads, its filter, and its nodes: the shard's two replicas, or the catalog node
+      def tasks = inputPartitions(df).map(p => (p.table.name, p.filterExpr, p.candidateNodes.nodes.length))
+      val rows = (0L until 4L).map(Row(_))
+
+      // byPartition, the default: the unpartitioned local table lists one partition
+      assert(tasks === Seq((tbl_local, None, 2)))
+      checkAnswer(df, rows)
+
+      // byPrimaryKey: the four rows fit one task
+      withSQLConf(READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_BY_PRIMARY_KEY) {
+        assert(tasks === Seq((tbl_local, None, 2)))
+        checkAnswer(df, rows)
+      }
+
+      // none reads the table through the Distributed engine, on the catalog node
+      withSQLConf(READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_NONE) {
+        assert(tasks === Seq((tbl_dist, None, 1)))
+        checkAnswer(df, rows)
       }
     }
   }
