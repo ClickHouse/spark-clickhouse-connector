@@ -94,7 +94,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         eventuallyOnCloud {
           val parts = inputPartitions(spark.table(s"$db.$tbl"))
           assert(parts.length === 4)
-          assert(parts.forall(_.filterExpr.exists(_.contains("toStartOfHour(ts)"))))
+          assert(parts.forall(_.filterExpr.exists(_.contains("toStartOfHour(`ts`)"))))
         }
         // the last 54 hours; without the filter placing the cuts, two of the four tasks would read nothing
         val df = spark.table(s"$db.$tbl").filter("ts >= timestamp'2024-01-05 00:00:00Z'")
@@ -140,7 +140,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
           val parts = inputPartitions(df)
           assert(parts.length === 4)
           assert(parts.forall(_.filterExpr.exists(_.startsWith("(`tenant_id` "))))
-          assert(parts.forall(_.filterExpr.exists(_.contains("(toStartOfHour(ts))"))))
+          assert(parts.forall(_.filterExpr.exists(_.contains("toStartOfHour(`ts`)"))))
           // cut over all days, the tasks would read about 1980, 1620, 810 and 540 rows of the day
           val perTask = rowsPerTask(df, 4)
           perTask.foreach(n => assert(math.abs(n - perTask.sum / 4) <= 3 * granule, perTask))
@@ -176,6 +176,42 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         }
         checkAnswer(df.select("id"), (96 * 60 until rows).map(id => Row(id.toLong)))
         checkAnswer(spark.table(s"`$db`.`$tbl`").select("id"), (0 until rows).map(id => Row(id.toLong)))
+      }
+    } finally
+      if (useSuiteLevelDatabase) dropTableWithRetry(db, tbl)
+      else runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$tbl`")
+  }
+
+  test("a key expression is read in one task under a session time zone other than the server's") {
+    // for a DateTime without a zone, toStartOfDay follows session_timezone in a task, while the index holds it in
+    // the server's zone: read in key ranges, the rows near a cut would be read by no task
+    val db = if (useSuiteLevelDatabase) testDatabaseName else "db_pk_split"
+    val tbl = s"tbl_pk_split_session_tz_${System.nanoTime()}"
+    try {
+      if (!useSuiteLevelDatabase) runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+      runClickHouseSQL(
+        s"""CREATE TABLE `$db`.`$tbl` (ts DateTime, id UInt64) ENGINE = MergeTree()
+           |ORDER BY (toStartOfDay(ts), id) SETTINGS index_granularity = $granule
+           |""".stripMargin
+      )
+      runClickHouseSQL(
+        s"INSERT INTO `$db`.`$tbl` SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number " +
+          s"FROM numbers($rows)"
+      )
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
+        // under the server's time zone: four ranges of the key
+        eventuallyOnCloud(assert(inputPartitions(spark.table(s"`$db`.`$tbl`")).length === 4))
+        // under another: one task, every row
+        def underTokyo = spark.read
+          .format("clickhouse")
+          .options(cmdRunnerOptions ++ Map(
+            "database" -> db,
+            "table" -> tbl,
+            "option.clickhouse_setting_session_timezone" -> "Asia/Tokyo"
+          ))
+          .load()
+        eventuallyOnCloud(assert(inputPartitions(underTokyo).map(_.filterExpr) === Seq(None)))
+        checkAnswer(underTokyo.select("id"), (0 until rows).map(id => Row(id.toLong)))
       }
     } finally
       if (useSuiteLevelDatabase) dropTableWithRetry(db, tbl)

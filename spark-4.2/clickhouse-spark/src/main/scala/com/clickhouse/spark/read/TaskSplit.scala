@@ -16,6 +16,7 @@ package com.clickhouse.spark.read
 
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primarykey.{FitsOneTask, LimitedToOneTask, NotSplittable, TableKeyRanges}
+import com.clickhouse.spark.spec.{Nodes, TableSpec}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 
 /** How a read is split into tasks. Every task's table, nodes and filter follow from it alone. */
@@ -23,8 +24,11 @@ sealed trait TaskSplit
 
 object TaskSplit {
 
-  /** The whole table in one task; a Distributed table through its engine. */
-  case class OneTask(reason: OneTaskReason) extends TaskSplit
+  /**
+   * The whole table in one task, `table` on `nodes`: a Distributed table through its engine, or the local table of its
+   * one shard.
+   */
+  case class OneTask(reason: OneTaskReason, table: TableSpec, nodes: Nodes) extends TaskSplit
 
   /** One task per ClickHouse partition; of every shard's local table for a Distributed table. */
   case class PartitionSplit(partitions: Seq[TablePartition]) extends TaskSplit
@@ -65,17 +69,19 @@ object TaskSplit {
 
   import OneTaskReason._
 
-  /** One task per listed partition, or one task when at most one is listed. */
-  def byPartition(partitions: Seq[TablePartition]): TaskSplit =
-    if (partitions.size <= 1) OneTask(SinglePartition) else PartitionSplit(partitions)
+  /** One task per listed partition, or one task on the table of the only one listed. */
+  def byPartition(partitions: Seq[TablePartition]): TaskSplit = partitions match {
+    case Seq(only) => OneTask(SinglePartition, only.table, only.nodes)
+    case _ => PartitionSplit(partitions)
+  }
 
   /**
    * One task per key range of every table in `tableKeyRanges`: the table read, or every shard's local table for a
-   * Distributed table. One task when the only table can't be split or fits one task.
+   * Distributed table. One task on the only table when it can't be split or fits one task.
    */
   def byPrimaryKey(tableKeyRanges: Seq[TableKeyRanges]): TaskSplit = tableKeyRanges match {
-    case Seq(TableKeyRanges(_, _, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why))
-    case Seq(TableKeyRanges(_, _, Left(FitsOneTask))) => OneTask(RowsFitOneTask)
+    case Seq(TableKeyRanges(table, nodes, Left(why: NotSplittable))) => OneTask(NoKeyRanges(why), table, nodes)
+    case Seq(TableKeyRanges(table, nodes, Left(FitsOneTask))) => OneTask(RowsFitOneTask, table, nodes)
     case _ => PrimaryKeySplit(tableKeyRanges)
   }
 
@@ -91,10 +97,11 @@ object TaskSplit {
   def describe(split: TaskSplit, table: String): Seq[SplitLog] = {
     val slow = "which may impact read performance"
     split match {
-      case OneTask(reason: Intended) => Seq(SplitLog.Info(s"Reading $table as one task: ${reason.message}"))
-      case OneTask(NoKeyRanges(NotSplittable(reason, cause))) =>
+      case OneTask(reason: Intended, _, _) => Seq(SplitLog.Info(s"Reading $table as one task: ${reason.message}"))
+      case OneTask(NoKeyRanges(NotSplittable(reason, cause)), _, _) =>
         Seq(SplitLog.Warn(s"Reading $table as one task, $slow: $reason", cause))
-      case OneTask(reason: Fallback) => Seq(SplitLog.Warn(s"Reading $table as one task, $slow: ${reason.message}"))
+      case OneTask(reason: Fallback, _, _) =>
+        Seq(SplitLog.Warn(s"Reading $table as one task, $slow: ${reason.message}"))
       case PartitionSplit(partitions) =>
         Seq(SplitLog.Info(s"Reading $table in ${partitions.length} tasks by ClickHouse partition"))
       case PrimaryKeySplit(tableKeyRanges) =>

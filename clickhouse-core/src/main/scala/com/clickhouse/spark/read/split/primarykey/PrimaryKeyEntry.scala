@@ -61,7 +61,8 @@ private[primarykey] case class MonotonicEntry(
     case _ => None
   }
 
-  // a monotonic function repeats values, so `ts < X` only implies `f(ts) <= f(X)`
+  // many values share one f(ts): a row with ts < X can have f(ts) = f(X), so a strict bound would lose it,
+  // e.g. ts < '2024-03-15' keeps ts = '2024-03-10', yet toStartOfMonth gives '2024-03-01' for both
   private def relaxed(op: PushedFilter.Op): PushedFilter.Op = op match {
     case PushedFilter.Op.Lt => PushedFilter.Op.LtEq
     case PushedFilter.Op.Gt => PushedFilter.Op.GtEq
@@ -69,28 +70,43 @@ private[primarykey] case class MonotonicEntry(
   }
 }
 
-/** Any other expression: cut on, but no filter constrains it. */
-private[primarykey] case class OpaqueEntry(name: String, sql: String, keyType: PrimaryKeyType)
+/** An expression whose relation to the table's columns is undetermined: cut on, but no filter constrains it. */
+private[primarykey] case class UndeterminedEntry(name: String, sql: String, keyType: PrimaryKeyType)
     extends PrimaryKeyEntry {
   def indexCondition(filter: PushedFilter): Option[String] = None
 }
 
+/** Why ranges can't be cut on an entry of the primary key, which ends the split key before it. */
+sealed private[primarykey] trait NotCutOn
+private[primarykey] case object UnsupportedType extends NotCutOn
+private[primarykey] case class NameNotRebuilt(name: String) extends NotCutOn
+
 private[primarykey] object PrimaryKeyEntry {
 
   /**
-   * The entry the index column `name` of `chType` is, `spelling` being ClickHouse's formatting of it in the primary
-   * key. None when ranges can't be cut on its type.
+   * The entry the index column `name` of `chType` is: a table column, or an expression whose SQL is rebuilt from the
+   * name. Or why ranges can't be cut on it.
    */
-  def of(name: String, chType: String, spelling: String, tableColumns: Map[String, String]): Option[PrimaryKeyEntry] =
-    PrimaryKeyType.of(chType).map { keyType =>
-      // parenthesized, as an entry like `a AND b` binds looser than the comparison of a range bound
-      val sql = s"($spelling)"
-      if (tableColumns.contains(name)) ColumnEntry(name, keyType)
-      else if (keyType == PrimaryKeyType.BytesKey) OpaqueEntry(name, sql, keyType)
-      else
-        MonotonicPrimaryKeyFunction.of(spelling, tableColumns).fold[PrimaryKeyEntry](OpaqueEntry(name, sql, keyType)) {
-          keyFunction =>
-            MonotonicEntry(name, sql, keyType, keyFunction)
-        }
+  def of(name: String, chType: String, tableColumns: Map[String, String]): Either[NotCutOn, PrimaryKeyEntry] =
+    PrimaryKeyType.of(chType).toRight(UnsupportedType).flatMap { keyType =>
+      tableColumns.get(name) match {
+        // a column named as a call is written as that call is
+        case Some(_) if PrimaryKeyExpression.isCall(name) => Left(NameNotRebuilt(name))
+        // an expression aliased as a column: the index holds the expression, of its own type
+        case Some(columnType) if !PrimaryKeyType.of(columnType).contains(keyType) => Left(NameNotRebuilt(name))
+        case Some(_) => Right(ColumnEntry(name, keyType))
+        // try to find an expression like toStartOfMonth
+        case None =>
+          PrimaryKeyExpression.fromIndexName(name, tableColumns.keySet).toRight(NameNotRebuilt(name)).map { sql =>
+            if (keyType == PrimaryKeyType.BytesKey) UndeterminedEntry(name, sql, keyType)
+            else
+              MonotonicPrimaryKeyFunction.of(sql, tableColumns).fold[PrimaryKeyEntry](
+                UndeterminedEntry(name, sql, keyType)
+              ) {
+                keyFunction =>
+                  MonotonicEntry(name, sql, keyType, keyFunction)
+              }
+          }
+      }
     }
 }

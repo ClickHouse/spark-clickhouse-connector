@@ -18,6 +18,11 @@ import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
 import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseInputPartition, ClickHouseReader}
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
+  READ_SPLIT_STRATEGY,
+  SPLIT_STRATEGY_BY_PRIMARY_KEY
+}
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.types._
 import org.scalatest.tags.Cloud
@@ -641,6 +646,31 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
         assert(planned.map(_.filterExpr) === Seq(None))
       } {
         runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (2, 2)")
+      }
+    }
+  }
+
+  test("a byPrimaryKey read planned before an insert reads keys below the first cut and above the last") {
+    withPartitionRangeTable(
+      "db_key_range",
+      "tbl_key_range",
+      "(id Int64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 64"
+    ) { (db, tbl) =>
+      runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number + 11 FROM numbers(9000)")
+      withSQLConf(
+        READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_BY_PRIMARY_KEY,
+        READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4"
+      ) {
+        checkReadAfterConcurrentInsert(db, tbl, expectedRows = 9020) { planned =>
+          assert(planned.length === 4)
+          // no lower bound on the first task, no upper bound on the last
+          assert(planned.head.filterExpr.exists(_.matches("\\(`id` < \\d+\\)")))
+          assert(planned.last.filterExpr.exists(_.matches("\\(`id` >= \\d+\\)")))
+        } {
+          // ids 1 to 10 sort before every cut, 9011 to 9020 after
+          runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number + 1 FROM numbers(10)")
+          runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number + 9011 FROM numbers(10)")
+        }
       }
     }
   }

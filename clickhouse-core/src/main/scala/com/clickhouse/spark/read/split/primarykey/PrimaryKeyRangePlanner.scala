@@ -19,7 +19,7 @@ import com.clickhouse.spark.exception.ClickHouseErrCode
 import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.split.primarykey.PrimaryKeySplitSettings.{RowsPerTask, Tasks}
 import com.clickhouse.spark.spec.TableSpec
-import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 
 import scala.util.control.NonFatal
 
@@ -32,13 +32,18 @@ object PrimaryKeyRangePlanner {
   // cut points with a longer value are skipped
   private val MaxLiteralLength = 1024
 
+  // the cut query's columns for the time zone its session runs under, and the server's own
+  private val SessionTimeZone = "_session_time_zone"
+  private val ServerTimeZone = "_server_time_zone"
+
   /**
    * Splits `table` into ranges of its primary key holding about the same number of rows, cut from the primary index
    * without reading data: two at least, as many as `settings` size it to. Or why the table is read in one task: its
    * rows fit one, or it can't be split by its primary key.
    *
    * @param tableColumns
-   *   every column with its ClickHouse type, telling key columns from key expressions
+   *   every column with its ClickHouse type, telling key columns from key expressions, and the columns in an
+   *   expression
    * @param pushedFilters
    *   the filters Spark pushed down; those on the primary key limit the cuts to the rows read
    */
@@ -58,7 +63,10 @@ object PrimaryKeyRangePlanner {
       case NonFatal(e) => Left(NotSplittable("planning the primary key ranges failed", Some(e)))
     }
 
-  /** The entries of ClickHouse's primary key that ranges can be cut on. Or why the table has none. */
+  /**
+   * The entries of ClickHouse's primary key that ranges can be cut on, built from its primary index alone. Or why the
+   * table has none.
+   */
   private def getPrimaryKey(
     table: TableSpec,
     tableColumns: Map[String, String]
@@ -67,48 +75,50 @@ object PrimaryKeyRangePlanner {
       _ <- check(table.engine.endsWith("MergeTree"), s"the ${table.engine} engine has no primary index")
       _ <- check(table.primary_key.nonEmpty, "the table has no primary key")
       indexColumns <- describeIndex(table).toRight(NotSplittable("reading the primary index needs ClickHouse 24.2+"))
-      spellings <- SqlText.splitArgs(table.primary_key).toRight(NotSplittable("the primary key can't be read"))
-      _ <- check(
-        indexColumns.count { case (name, _) => !IndexColumns.contains(name) } == spellings.size,
-        "the primary index does not list the primary key"
-      )
-      primaryKey = splittableKeyPrefix(indexColumns, spellings, tableColumns)
-      _ <- check(
-        primaryKey.nonEmpty,
-        "the primary key does not start with an integer, date, date time, string or UUID column or expression"
-      )
+      primaryKey <- splittableKeyPrefix(indexColumns, tableColumns).left.map {
+        case UnsupportedType =>
+          NotSplittable(
+            "the primary key does not start with an integer, date, date time, string or UUID column or expression"
+          )
+        case NameNotRebuilt(name) =>
+          NotSplittable(
+            "the primary key starts with an entry whose SQL can't be rebuilt from its name in the primary index: " +
+              name
+          )
+      }
     } yield primaryKey
 
   // a step of the plan: passes when `holds`, else ends it with why the table can't be split
   private def check(holds: Boolean, whyNot: String): Either[NotSplittable, Unit] =
     if (holds) Right(()) else Left(NotSplittable(whyNot))
 
-  // None before ClickHouse 24.2, which lacks `mergeTreeIndex`
+  // the key columns of the index with their types; None before ClickHouse 24.2, which lacks `mergeTreeIndex`
   private def describeIndex(table: TableSpec)(implicit nodeClient: NodeClient): Option[Seq[(String, String)]] =
     nodeClient.syncQueryOutputJSONEachRow(
       s"DESCRIBE TABLE mergeTreeIndex(${SqlText.quote(table.database)}, ${SqlText.quote(table.name)})"
     ) match {
       case Left(e) if e.code == ClickHouseErrCode.UNKNOWN_FUNCTION.code() => None
       case Left(e) => throw e
-      case Right(output) => Some(output.records.toList.map(row => row.get("name").asText -> row.get("type").asText))
+      case Right(output) =>
+        val columns = output.records.toList.map(row => row.get("name").asText -> row.get("type").asText)
+        Some(columns.filterNot { case (name, _) => IndexColumns.contains(name) })
     }
 
   /**
-   * The longest prefix of the primary key that ranges can be cut on, columns and expressions alike. `spellings`
-   * are the entries as ClickHouse formats them, in the order of the index columns, which name them with their
-   * identifiers unquoted.
+   * The longest prefix of the primary key that ranges can be cut on, columns and expressions alike: an entry per key
+   * column of the index, built from its name and type, up to the first that ranges can't be cut on. Or why they
+   * can't be cut on the first. `indexColumns` are the key columns of the index, in key order.
    */
   private[primarykey] def splittableKeyPrefix(
     indexColumns: Seq[(String, String)],
-    spellings: Seq[String],
     tableColumns: Map[String, String]
-  ): Seq[PrimaryKeyEntry] =
-    indexColumns
-      .filterNot { case (name, _) => IndexColumns.contains(name) }
-      .zip(spellings)
-      .map { case ((name, chType), spelling) => PrimaryKeyEntry.of(name, chType, spelling, tableColumns) }
-      .takeWhile(_.isDefined)
-      .flatten
+  ): Either[NotCutOn, Seq[PrimaryKeyEntry]] = {
+    val entries = indexColumns.map { case (name, chType) => PrimaryKeyEntry.of(name, chType, tableColumns) }
+    entries.headOption match {
+      case Some(Left(whyNot)) => Left(whyNot)
+      case _ => Right(entries.takeWhile(_.isRight).flatMap(_.toOption))
+    }
+  }
 
   /**
    * The pushed filters whose column a primary key entry holds or wraps, as conditions on the primary index. The
@@ -130,9 +140,7 @@ object PrimaryKeyRangePlanner {
     settings: PrimaryKeySplitSettings
   )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[Seq[String]]] = {
     val firstKeyOfEachSlice = nodeClient
-      .syncQueryAndCheckOutputJSONCompactEachRowWithNamesAndTypes(
-        cutsQuery(table, primaryKey, primaryIndexConditions, settings)
-      )
+      .syncQueryAndCheckOutputJSONEachRow(cutsQuery(table, primaryKey, primaryIndexConditions, settings))
       .records.toList
     val cutPoints = firstKeyOfEachSlice
       // the index returns plain text; a task's filter needs each value quoted as its type requires
@@ -144,12 +152,26 @@ object PrimaryKeyRangePlanner {
       .filterNot(isTooLong)
     // one slice at most: a single granule, or no more rows than the settings give a task
     if (firstKeyOfEachSlice.length <= 1) Left(FitsOneTask)
-    else check(cutPoints.nonEmpty, "the primary index yields no cut point within the filters").map(_ => cutPoints)
+    else
+      for {
+        _ <- checkTimeZone(primaryKey, firstKeyOfEachSlice.head)
+        _ <- check(cutPoints.nonEmpty, "the primary index yields no cut point within the filters")
+      } yield cutPoints
   }
 
-  // a key read from the index as SQL literals, each value written as its primary key entry's type needs
-  private def toSqlLiterals(primaryKey: Seq[PrimaryKeyEntry], indexKey: Array[JsonNode]): Seq[String] =
-    primaryKey.zip(indexKey).map { case (entry, value) => entry.keyType.literal(value.asText) }
+  // a task evaluates a key expression under the session's time zone, while the index holds it under the server's
+  private def checkTimeZone(primaryKey: Seq[PrimaryKeyEntry], indexKey: ObjectNode): Either[NotSplittable, Unit] = {
+    val (session, server) = (indexKey.get(SessionTimeZone).asText, indexKey.get(ServerTimeZone).asText)
+    check(
+      session == server || primaryKey.forall(_.isInstanceOf[ColumnEntry]),
+      s"session_timezone is $session, not the server's time zone, $server, so a key expression may evaluate " +
+        "differently in a task than in the primary index"
+    )
+  }
+
+  // a key read from the index as SQL literals, each entry's value read by its name and written as its type needs
+  private def toSqlLiterals(primaryKey: Seq[PrimaryKeyEntry], indexKey: ObjectNode): Seq[String] =
+    primaryKey.map(entry => entry.keyType.literal(indexKey.get(entry.name).asText))
 
   // each range repeats its bounds in every scan query
   private def isTooLong(cutPoint: Seq[String]): Boolean = cutPoint.exists(_.length > MaxLiteralLength)
@@ -166,8 +188,9 @@ object PrimaryKeyRangePlanner {
 
   /**
    * Orders the granules the conditions keep by the key they start at and returns the key of the first granule in each
-   * `1/slices` of their rows, so ranges cut there hold about as many rows each and none less than a granule.
-   * `slices` is the tasks set, or one per `rowsPerTask` of those rows.
+   * `1/slices` of their rows, each value under its entry's name, so ranges cut there hold about as many rows each and
+   * none less than a granule. `slices` is the tasks set, or one per `rowsPerTask` of those rows. Every row also tells
+   * the session's time zone and the server's.
    */
   private[primarykey] def cutsQuery(
     table: TableSpec,
@@ -176,12 +199,13 @@ object PrimaryKeyRangePlanner {
     settings: PrimaryKeySplitSettings
   ): String = {
     val identifiers = primaryKey.map(_.identifier).mkString(", ")
+    val values = primaryKey.map(entry => s"${entry.keyType.read(entry.identifier)} AS ${entry.identifier}")
     val rows = "sum(rows_in_granule) OVER ()"
     val slices = settings match {
       case Tasks(tasks) => tasks.toString
       case RowsPerTask(rowsPerTask) => s"toUInt64(ceil($rows / $rowsPerTask))"
     }
-    s"""SELECT ${primaryKey.map(entry => entry.keyType.read(entry.identifier)).mkString(", ")}
+    s"""SELECT ${values.mkString(", ")}, timezone() AS $SessionTimeZone, serverTimezone() AS $ServerTimeZone
        |FROM (
        |  SELECT $identifiers,
        |    sum(rows_in_granule) OVER (ORDER BY $identifiers ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)

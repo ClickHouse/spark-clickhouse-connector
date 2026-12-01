@@ -60,7 +60,7 @@ private[primarykey] object PrimaryKeyType {
   private val FixedStringType = "FixedString\\(\\d+\\)".r
   private val LowCardinalityType = "LowCardinality\\((.*)\\)".r
 
-  /** The key types ranges can be cut on. NULL and NaN fall outside every range, so Nullable and floats can't. */
+  /** The key types ranges can be cut on. NULL and NaN can't be cut values, so Nullable and floats can't. */
   def of(clickHouseType: String): Option[PrimaryKeyType] = clickHouseType match {
     case LowCardinalityType(inner) => of(inner)
     case IntegerType() => Some(IntegerKey)

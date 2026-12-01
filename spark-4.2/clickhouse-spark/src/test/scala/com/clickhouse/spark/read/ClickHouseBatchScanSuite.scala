@@ -20,7 +20,7 @@ import com.clickhouse.spark.func.StaticFunctionRegistry
 import com.clickhouse.spark.ClickHouseTable
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.expr.PushedFilter
-import com.clickhouse.spark.read.TaskSplit.OneTask
+import com.clickhouse.spark.read.TaskSplit.{OneTask, OneTaskReason}
 import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.spec.{
   ClusterSpec,
@@ -53,7 +53,9 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     // without convertLocal, byPrimaryKey has no index across the shards of a Distributed table
     val scan = batchScan(scanJob())
     val (partitions, warnings) = captureWarnings(classOf[ClickHouseBatchScan].getName)(scan.inputPartitions)
-    assert(partitions.toSeq.map(_.filterExpr) === Seq(None))
+    assert(
+      partitions.toSeq.map(p => (p.table.name, p.filterExpr, p.candidateNodes)) === Seq(("dist", None, catalogNode))
+    )
     assert(warnings === Seq(
       "Reading db.dist as one task, which may impact read performance: " + DistributedIndex.message
     ))
@@ -91,18 +93,22 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
 
   test("a read that needs no split is one task for its strategy's reason, without querying ClickHouse") {
     def split(job: ScanJobDescription): TaskSplit = batchScan(job).taskSplit
+    // the Distributed table through its engine, on the catalog node
+    def throughEngine(reason: OneTaskReason): TaskSplit = OneTask(reason, tableSpec(), catalogNode)
 
-    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE)) === OneTask(Chosen))
-    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE, tasks = Some(1))) === OneTask(Chosen))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE)) === throughEngine(Chosen))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_NONE, tasks = Some(1))) === throughEngine(Chosen))
 
     // tasks 1 is one task under byPrimaryKey only
-    assert(split(scanJob(tasks = Some(1))) === OneTask(TasksOne))
-    assert(split(scanJob(shards = 2, tasks = Some(1))) === OneTask(TasksOne))
-    assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION, tasks = Some(1))) === OneTask(DistributedPartitions))
+    assert(split(scanJob(tasks = Some(1))) === throughEngine(TasksOne))
+    assert(split(scanJob(shards = 2, tasks = Some(1))) === throughEngine(TasksOne))
+    assert(
+      split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION, tasks = Some(1))) === throughEngine(DistributedPartitions)
+    )
 
     // a Distributed table without convertLocal
-    assert(split(scanJob()) === OneTask(DistributedIndex))
-    assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION)) === OneTask(DistributedPartitions))
+    assert(split(scanJob()) === throughEngine(DistributedIndex))
+    assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION)) === throughEngine(DistributedPartitions))
   }
 
   test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {
@@ -217,6 +223,8 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     lifetime_bytes = None
   )
 
+  private val catalogNode = NodeSpec("127.0.0.1")
+
   private def batchScan(job: ScanJobDescription): ClickHouseBatchScan =
     new ClickHouseBatchScan(job, UserAnalyticsFactory.createCapture(), tableColumns = Map.empty, defaultParallelism = 2)
 
@@ -235,7 +243,7 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     tasks.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, n.toString))
     rowsPerTask.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, n.toString))
     ScanJobDescription(
-      node = NodeSpec("127.0.0.1"),
+      node = catalogNode,
       tz = ZoneId.of("UTC"),
       tableSpec = tableSpec(),
       tableEngineSpec = DistributedEngineSpec(
