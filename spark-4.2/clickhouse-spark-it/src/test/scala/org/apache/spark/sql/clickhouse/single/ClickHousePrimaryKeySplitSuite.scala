@@ -90,6 +90,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
            |SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number FROM numbers($rows)
            |""".stripMargin
       )
+      syncReplicas(db, tbl)
       withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
         eventuallyOnCloud {
           val parts = inputPartitions(spark.table(s"$db.$tbl"))
@@ -132,6 +133,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
            |FROM numbers($rows)
            |""".stripMargin
       )
+      syncReplicas(db, tbl)
       withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
         // a filter on the time only: the tenant leads every bound, the hour follows it
         val df = spark.table(s"$db.$tbl")
@@ -166,6 +168,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         s"INSERT INTO `$db`.`$tbl` SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number " +
           s"FROM numbers($rows)"
       )
+      syncReplicas(db, tbl)
       withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
         // the last 54 hours
         def df = spark.table(s"`$db`.`$tbl`").filter("ts >= timestamp'2024-01-05 00:00:00Z'")
@@ -198,6 +201,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
         s"INSERT INTO `$db`.`$tbl` SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number " +
           s"FROM numbers($rows)"
       )
+      syncReplicas(db, tbl)
       withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
         // under the server's time zone: four ranges of the key
         eventuallyOnCloud(assert(inputPartitions(spark.table(s"`$db`.`$tbl`")).length === 4))
@@ -232,6 +236,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       (0 until 3).foreach { k =>
         runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number * 3 + $k FROM numbers(${rows / 3})")
       }
+      syncReplicas(db, tbl)
       val parts = spark.sql(
         s"SELECT count(*) FROM system.parts WHERE active = 1 AND database = '$db' AND table = '$tbl'"
       ).head().getLong(0)
@@ -279,6 +284,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       extraProperties = Map("settings.index_granularity" -> granule.toString)
     ) { (db, tbl) =>
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT intDiv(number, ${rows / 3}), number FROM numbers($rows)")
+      syncReplicas(db, tbl)
       withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "8") {
         def df = spark.table(s"$db.$tbl")
         eventuallyOnCloud {
@@ -300,6 +306,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       partKeys = Seq("m")
     ) { (db, tbl) =>
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number / 2, intDiv(number, ${rows / 3}) FROM numbers($rows)")
+      syncReplicas(db, tbl)
       withPrimaryKeySplit() {
         assert(inputPartitions(spark.table(s"$db.$tbl")).map(_.filterExpr) === Seq(None))
         checkAnswer(spark.table(s"$db.$tbl").select("m"), (0 until rows).map(id => Row(id / (rows / 3))))
@@ -481,8 +488,13 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       runClickHouseSQL(
         s"INSERT INTO `$db`.`$tbl` SELECT number, intDiv(number, ${rows / partitions}) FROM numbers($rows)"
       )
+      syncReplicas(db, tbl)
       f(db, tbl)
     }
+
+  // each Cloud query may reach another replica, and mergeTreeIndex ignores select_sequential_consistency
+  private def syncReplicas(db: String, tbl: String): Unit =
+    if (isCloud) runClickHouseSQL(s"SYSTEM SYNC REPLICA ON CLUSTER default `$db`.`$tbl`")
 
   /** Runs `f` with reads split by `byPrimaryKey`, and with `confs`. */
   private def withPrimaryKeySplit(confs: (String, String)*)(f: => Unit): Unit =
