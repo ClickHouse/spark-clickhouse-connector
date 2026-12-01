@@ -291,6 +291,8 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
   }
 
   test("a key expression is not cut on under a session time zone other than the server's") {
+    // on Cloud a new connection may reach a replica whose mergeTreeIndex lacks the insert yet
+    assume(!isCloud)
     // for a DateTime without a zone, toStartOfDay follows session_timezone in a task, while the index holds it in
     // the server's zone: cut on it, the rows near a cut would be in no range
     withTable(
@@ -509,11 +511,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       username = clickhouseUser,
       database = clickhouseDatabase,
       password = clickhousePassword,
-      // on Cloud a new connection may reach a replica that has not seen the insert yet
-      options = Map(
-        "clickhouse_setting_session_timezone" -> timeZone,
-        "clickhouse_setting_select_sequential_consistency" -> "1"
-      ).asJava
+      options = Map("clickhouse_setting_session_timezone" -> timeZone).asJava
     )))(f)
 
   /** Creates `default.<random name>` as `ddl`, fills it from `select` and drops it after `f`. */

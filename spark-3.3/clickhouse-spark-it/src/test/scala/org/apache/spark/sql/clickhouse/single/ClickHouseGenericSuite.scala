@@ -664,8 +664,8 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
         checkReadAfterConcurrentInsert(db, tbl, expectedRows = 9020) { planned =>
           assert(planned.length === 4)
           // no lower bound on the first task, no upper bound on the last
-          assert(planned.head.filterExpr.exists(_.matches("\\(`id` < \\d+\\)")))
-          assert(planned.last.filterExpr.exists(_.matches("\\(`id` >= \\d+\\)")))
+          assert(planned.head.filterExpr.exists(_.matches("\\(`id` < \\d+ OR isNull\\(`id`\\)\\)")))
+          assert(planned.last.filterExpr.exists(_.matches("\\(`id` >= \\d+\\) AND NOT \\(isNull\\(`id`\\)\\)")))
         } {
           // ids 1 to 10 sort before every cut, 9011 to 9020 after
           runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number + 1 FROM numbers(10)")
