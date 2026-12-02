@@ -70,8 +70,8 @@ private[primarykey] case class MonotonicEntry(
   }
 }
 
-/** An expression whose relation to the table's columns is undetermined: cut on, but no filter constrains it. */
-private[primarykey] case class UndeterminedEntry(name: String, sql: String, keyType: PrimaryKeyType)
+/** An expression pushed filters can't narrow, as it is not a monotonic time function: still cut on. */
+private[primarykey] case class UnfilterableEntry(name: String, sql: String, keyType: PrimaryKeyType)
     extends PrimaryKeyEntry {
   def indexCondition(filter: PushedFilter): Option[String] = None
 }
@@ -98,10 +98,10 @@ private[primarykey] object PrimaryKeyEntry {
         // try to find an expression like toStartOfMonth
         case None =>
           PrimaryKeyExpression.fromIndexName(name, tableColumns.keySet).toRight(NameNotRebuilt(name)).map { sql =>
-            if (keyType == PrimaryKeyType.BytesKey) UndeterminedEntry(name, sql, keyType)
+            if (keyType == PrimaryKeyType.BytesKey) UnfilterableEntry(name, sql, keyType)
             else
               MonotonicPrimaryKeyFunction.of(sql, tableColumns).fold[PrimaryKeyEntry](
-                UndeterminedEntry(name, sql, keyType)
+                UnfilterableEntry(name, sql, keyType)
               ) {
                 keyFunction =>
                   MonotonicEntry(name, sql, keyType, keyFunction)

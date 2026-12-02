@@ -214,7 +214,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
         ColumnEntry("id", IntegerKey)
       )))
     assert(splittableKeyPrefix(Seq("cityHash64(id)" -> "UInt64"), columns) ===
-      Right(Seq(UndeterminedEntry("cityHash64(id)", "cityHash64(`id`)", IntegerKey))))
+      Right(Seq(UnfilterableEntry("cityHash64(id)", "cityHash64(`id`)", IntegerKey))))
     // only the names pair an index column with its SQL, whatever the order of the columns
     assert(splittableKeyPrefix(Seq("plus(id, 1)" -> "UInt64", "toYear(ts)" -> "UInt16"), columns).map(_.map(_.sql)) ===
       Right(Seq("plus(`id`, 1)", "toYear(`ts`)")))
@@ -269,7 +269,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       Some("(plus(`id`, 1) >= 5) AND NOT (isNull(plus(`id`, 1)))"))
     // a String-typed function result follows string order, so a filter on its column can't place the cuts
     assert(splittableKeyPrefix(Seq("toString(ts)" -> "String"), columns) ===
-      Right(Seq(UndeterminedEntry("toString(ts)", "toString(`ts`)", BytesKey))))
+      Right(Seq(UnfilterableEntry("toString(ts)", "toString(`ts`)", BytesKey))))
   }
 
   test("a monotonic time function is monotonic over a date, time or integer column") {
