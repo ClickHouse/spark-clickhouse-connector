@@ -138,6 +138,29 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     }
   }
 
+  test("the split key follows the primary key's order, not the order the columns are declared in") {
+    val columns = "(a UInt64, b UInt64, s String, ts DateTime)"
+    Seq(
+      "ORDER BY (s, a, b)" -> Seq("`s`", "`a`", "`b`"),
+      "ORDER BY (b, s, a)" -> Seq("`b`", "`s`", "`a`"),
+      "PRIMARY KEY (b, a) ORDER BY (b, a, s)" -> Seq("`b`", "`a`"),
+      "PRIMARY KEY s ORDER BY (s, b)" -> Seq("`s`"),
+      "ORDER BY (toDate(ts), s, a)" -> Seq("toDate(`ts`)", "`s`", "`a`"),
+      "PRIMARY KEY (b, toStartOfHour(ts)) ORDER BY (b, toStartOfHour(ts), a)" ->
+        Seq("`b`", "toStartOfHour(`ts`)")
+    ).foreach { case (clauses, key) =>
+      withTable(
+        mergeTree(columns, clauses),
+        s"SELECT number, number % 7, toString(number % 1000), toDateTime('2024-01-01 00:00:00') + number * 60 " +
+          s"FROM numbers($rows)"
+      ) { table =>
+        val ranges = table.ranges(4)
+        assert(ranges.forall(_.key == key), clauses)
+        table.assertCovers(ranges)
+      }
+    }
+  }
+
   test("a key expression over a column that needs quoting is rebuilt with the column back-quoted") {
     withTable(
       mergeTree("(`event time` DateTime, id UInt64)", "ORDER BY (toStartOfHour(`event time`), id)"),

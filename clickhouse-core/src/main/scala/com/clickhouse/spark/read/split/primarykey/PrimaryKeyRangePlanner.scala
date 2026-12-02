@@ -55,10 +55,10 @@ object PrimaryKeyRangePlanner {
   )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[PrimaryKeyRange]] =
     try
       for {
-        primaryKey <- getPrimaryKey(table, tableColumns)
-        primaryIndexConditions = getPushedFiltersOnPrimaryKey(primaryKey, pushedFilters)
-        cutPoints <- getCutPoints(table, primaryKey, primaryIndexConditions, settings)
-      } yield createPrimaryKeyRanges(primaryKey, cutPoints)
+        splittablePrimaryKey <- getLongestSplittableKeyPrefix(table, tableColumns)
+        primaryIndexConditions = getPushedFiltersOnPrimaryKey(splittablePrimaryKey, pushedFilters)
+        cutPoints <- getCutPoints(table, splittablePrimaryKey, primaryIndexConditions, settings)
+      } yield createPrimaryKeyRanges(splittablePrimaryKey, cutPoints)
     catch {
       case NonFatal(e) => Left(NotSplittable("planning the primary key ranges failed", Some(e)))
     }
@@ -67,7 +67,7 @@ object PrimaryKeyRangePlanner {
    * The entries of ClickHouse's primary key that ranges can be cut on, built from its primary index alone. Or why the
    * table has none.
    */
-  private def getPrimaryKey(
+  private def getLongestSplittableKeyPrefix(
     table: TableSpec,
     tableColumns: Map[String, String]
   )(implicit nodeClient: NodeClient): Either[NotSplittable, Seq[PrimaryKeyEntry]] =
@@ -113,6 +113,8 @@ object PrimaryKeyRangePlanner {
     indexColumns: Seq[(String, String)],
     tableColumns: Map[String, String]
   ): Either[NotCutOn, Seq[PrimaryKeyEntry]] = {
+    // mergeTreeIndex lists the key columns in primary key order: verified in ClickHouse's source for every release
+    // from 24.2 to 26.11, and checked by PrimaryKeyRangePlanSuite
     val entries = indexColumns.map { case (name, chType) => PrimaryKeyEntry.of(name, chType, tableColumns) }
     entries.headOption match {
       case Some(Left(whyNot)) => Left(whyNot)
