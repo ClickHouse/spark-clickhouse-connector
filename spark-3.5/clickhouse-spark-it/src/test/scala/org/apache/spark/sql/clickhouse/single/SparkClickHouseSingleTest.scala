@@ -117,7 +117,6 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider
     .set("spark.clickhouse.write.batchSize", "2")
     .set("spark.clickhouse.write.maxRetry", "2")
     .set("spark.clickhouse.write.retryInterval", "1")
-    // 241: memory limit; 244: the first-part ZNODEEXISTS commit conflict on Cloud (see RetryUtils)
     .set("spark.clickhouse.write.retryableErrorCodes", "241,244")
     .set("spark.clickhouse.write.write.repartitionNum", "0")
     .set("spark.clickhouse.read.format", "json")

@@ -14,7 +14,7 @@
 
 package org.apache.spark.sql.clickhouse
 
-import com.clickhouse.spark.base.{ClickHouseRetryMixIn, RetryUtils}
+import com.clickhouse.spark.base.ClickHouseRetryMixIn
 
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.test.SharedSparkSession
@@ -52,10 +52,16 @@ trait SparkTest extends QueryTest with SharedSparkSession {
     // downstream repos compile these fixtures without the Gradle DO_NOT_TRACK env
     .set("spark.clickhouse.sendAnonymousUsageStats", "false")
 
-  def runClickHouseSQL(sql: String, options: Map[String, String] = cmdRunnerOptions): DataFrame =
-    RetryUtils.retryOnFirstPartCommitConflict(
-      spark.executeCommand(classOf[ClickHouseCommandRunner].getName, sql, options)
-    )
+  def runClickHouseSQL(sql: String, options: Map[String, String] = cmdRunnerOptions): DataFrame = {
+    def run(): DataFrame = spark.executeCommand(classOf[ClickHouseCommandRunner].getName, sql, options)
+    try run()
+    catch {
+      // Cloud sometimes fails the first insert into a new table with ZNODEEXISTS and rolls it back; retry once
+      case e: Exception if Option(e.getMessage).exists(_.contains("ZNODEEXISTS")) =>
+        Thread.sleep(1000)
+        run()
+    }
+  }
 
   protected def createDatabaseWithRetry(db: String, maxRetries: Int = 5): Unit =
     ClickHouseRetryMixIn.createDatabaseWithRetry(db, runClickHouseSQL(_), maxRetries)
