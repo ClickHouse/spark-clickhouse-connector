@@ -161,7 +161,10 @@ object ClickHouseSQLConf {
         "with an integer, date, date time, string or UUID column or expression. A Distributed table is split only " +
         s"with `${READ_DISTRIBUTED_CONVERT_LOCAL.key}`: every shard's local table is split on its own, and a shard " +
         "that can't be split is read in one input partition. Without it the table is read in one input partition " +
-        "through the Distributed engine.")
+        "through the Distributed engine. " +
+        s"`$SPLIT_STRATEGY_BY_PRIMARY_KEY` assumes key expressions evaluate the same at read time as when the " +
+        "rows were written; rows written under another session time zone, or after a column or server time zone " +
+        "change, may be missed.")
       .version("0.11.2")
       .stringConf
       .transform(v => SPLIT_STRATEGIES.find(_.equalsIgnoreCase(v)).getOrElse(v))
