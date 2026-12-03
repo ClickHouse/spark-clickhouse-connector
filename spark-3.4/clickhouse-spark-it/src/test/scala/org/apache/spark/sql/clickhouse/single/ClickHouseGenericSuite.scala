@@ -18,6 +18,11 @@ import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
 import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseInputPartition, ClickHouseReader}
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
+  READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
+  READ_SPLIT_STRATEGY,
+  SPLIT_STRATEGY_BY_PRIMARY_KEY
+}
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.types._
 import org.scalatest.tags.Cloud
@@ -600,7 +605,7 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
     ) { (db, tbl) =>
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, 20), (2, 40)")
       checkReadAfterConcurrentInsert(db, tbl, expectedRows = 7) { planned =>
-        assert(planned.map(_.partFilterExpr) === Seq("_partition_id < '40'", "_partition_id >= '40'"))
+        assert(planned.map(_.filterExpr) === Seq(Some("_partition_id < '40'"), Some("_partition_id >= '40'")))
       } {
         // below, between and above the listed ids, a NULL key, and the already listed partition 20
         runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (3, 10), (4, 30), (5, 50), (6, NULL), (7, 20)")
@@ -617,10 +622,10 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, 'a'), (2, 'b'), (3, 'c')")
       checkReadAfterConcurrentInsert(db, tbl, expectedRows = 23) { planned =>
         assert(planned.length === 3)
-        assert(
-          planned.head.partitionIdRange.exists(_.lower.isEmpty) && planned.last.partitionIdRange.exists(_.upper.isEmpty)
-        )
-        assert(planned.forall(_.filterByPartitionId))
+        // no lower bound on the first task, no upper bound on the last
+        assert(planned.head.filterExpr.exists(_.matches("_partition_id < '[^']+'")))
+        assert(planned.last.filterExpr.exists(_.matches("_partition_id >= '[^']+'")))
+        assert(planned.forall(_.filterExpr.exists(_.startsWith("_partition_id "))))
       } {
         // String partition ids are hashes, so these land anywhere between and around the listed ones
         val values = (Seq("o''k") ++ (1 to 19).map(i => s"v$i")).zipWithIndex
@@ -638,9 +643,34 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
     ) { (db, tbl) =>
       runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, 1)")
       checkReadAfterConcurrentInsert(db, tbl, expectedRows = 2) { planned =>
-        assert(planned.map(_.partFilterExpr) === Seq("1=1"))
+        assert(planned.map(_.filterExpr) === Seq(None))
       } {
         runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (2, 2)")
+      }
+    }
+  }
+
+  test("a byPrimaryKey read planned before an insert reads keys below the first cut and above the last") {
+    withPartitionRangeTable(
+      "db_key_range",
+      "tbl_key_range",
+      "(id Int64) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 64"
+    ) { (db, tbl) =>
+      runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number + 11 FROM numbers(9000)")
+      withSQLConf(
+        READ_SPLIT_STRATEGY.key -> SPLIT_STRATEGY_BY_PRIMARY_KEY,
+        READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4"
+      ) {
+        checkReadAfterConcurrentInsert(db, tbl, expectedRows = 9020) { planned =>
+          assert(planned.length === 4)
+          // no lower bound on the first task, no upper bound on the last
+          assert(planned.head.filterExpr.exists(_.matches("\\(`id` < \\d+ OR isNull\\(`id`\\)\\)")))
+          assert(planned.last.filterExpr.exists(_.matches("\\(`id` >= \\d+\\) AND NOT \\(isNull\\(`id`\\)\\)")))
+        } {
+          // ids 1 to 10 sort before every cut, 9011 to 9020 after
+          runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number + 1 FROM numbers(10)")
+          runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` SELECT number + 9011 FROM numbers(10)")
+        }
       }
     }
   }
