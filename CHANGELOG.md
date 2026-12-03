@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Cluster node failover for distributed reads and writes ([#623](https://github.com/ClickHouse/spark-clickhouse-connector/pull/623)). When a replica is unreachable the connector marks it dead for the JVM, evicts the sticky client, and retries on another live replica of the same shard. ConvertLocal partition planning no longer depends on `nodes.head` alone, and `system.clusters` is refreshed at plan time. Applies to all Spark profiles (3.3/3.4/3.5/4.0/4.1/4.2).
+- Implement `spark.clickhouse.read.distributed.useClusterNodes` ([#623](https://github.com/ClickHouse/spark-clickhouse-connector/pull/623)). When `convertLocal=false`, plans one Spark partition per shard reading the Distributed table scoped by `_shard_num`, with per-shard replica failover. The option is no longer internal / forced to `false`.
 ### Changed
 - Bumped commons-codec to 1.23.0 (CVE-2026-119078) and commons-lang3 to 3.18.0 (CVE-2025-48924). The runtime jars bundle commons-codec unrelocated, so Spark's own copy still takes precedence unless `userClassPathFirst` is set; commons-lang3 is not bundled (Spark provides it) ([#628](https://github.com/ClickHouse/spark-clickhouse-connector/pull/628)). Applies to all Spark profiles (3.3/3.4/3.5/4.0/4.1/4.2).
 
