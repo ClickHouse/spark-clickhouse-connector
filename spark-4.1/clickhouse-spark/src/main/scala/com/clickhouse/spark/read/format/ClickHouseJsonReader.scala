@@ -43,6 +43,7 @@ class ClickHouseJsonReader(
     JSONCompactEachRowWithNamesAndTypesStreamOutput.deserializeStream(resp.getInputStream)
 
   override def decode(record: Array[JsonNode]): InternalRow = {
+    checkRecordLength(record)
     val values: Array[Any] = new Array[Any](record.length)
     if (readSchema.nonEmpty) {
       var i: Int = 0
@@ -53,6 +54,38 @@ class ClickHouseJsonReader(
     }
     new GenericInternalRow(values)
   }
+
+  // ClickHouse reports an error raised after the response started streaming (HTTP 200 already sent) as a row such
+  // as ["Code: 395. DB::Exception: ..."] in place of data, so a row whose length differs from the read schema is
+  // either that error or corrupt data. An empty read schema (COUNT(*)) selects the constant `1`, so one value is
+  // normal there and only an error row is rejected. A row of the expected length is data, even a single string
+  // value that happens to start with "Code: ".
+  private def checkRecordLength(record: Array[JsonNode]): Unit = {
+    val expected = readSchema.length
+    val lengthMatches = record.length == expected
+    // a single-column row of a type that cannot hold arbitrary text is an error row, not data; a string-like column
+    // is indistinguishable from a real value, so it decodes as data
+    val singleNonTextColumn = expected == 1 && !canHoldText(readSchema.fields(0).dataType)
+    if ((lengthMatches && !(singleNonTextColumn && isErrorRow(record))) || (expected == 0 && !isErrorRow(record)))
+      return
+    if (isErrorRow(record)) {
+      throw CHClientException(s"ClickHouse returned an error while streaming the result: ${record(0).textValue}")
+    }
+    val text = record.map(n => if (n == null) "null" else n.toString).mkString("[", ",", "]")
+    val shown = if (text.length > 500) text.take(500) + "..." else text
+    throw CHClientException(
+      s"Unexpected row from ClickHouse: expected $expected values " +
+        s"(${readSchema.fieldNames.mkString(", ")}) but got ${record.length}: $shown"
+    )
+  }
+
+  private def canHoldText(dataType: DataType): Boolean = dataType match {
+    case StringType | BinaryType | VariantType => true
+    case _ => false
+  }
+
+  private def isErrorRow(record: Array[JsonNode]): Boolean =
+    record.length == 1 && record(0) != null && record(0).isTextual && record(0).textValue.startsWith("Code: ")
 
   private def decodeValue(jsonNode: JsonNode, structField: StructField): Any = {
     if (jsonNode == null || jsonNode.isNull) {
