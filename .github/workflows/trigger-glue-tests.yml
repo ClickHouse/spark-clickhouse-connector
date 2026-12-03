@@ -100,9 +100,30 @@ jobs:
               continue
             fi
             echo "Waiting on $wf run $RUN_ID: https://github.com/ClickHouse/clickhouse-glue/actions/runs/$RUN_ID"
-            if ! gh run watch "$RUN_ID" --repo ClickHouse/clickhouse-glue --exit-status; then
-              echo "::error::$wf run $RUN_ID failed"
+            # gh run watch can exit non-zero on a transient GitHub API error (e.g. a 502
+            # while fetching annotations) even though the run is fine, so its exit code
+            # is not trusted. After it returns, read the run's real status: if the run
+            # is still going the watch died early, so watch again; once completed, the
+            # run's conclusion decides. The attempt cap only stops a hard API outage
+            # from looping forever.
+            STATUS="unknown"; CONCL="unknown"
+            for attempt in {1..5}; do
+              gh run watch "$RUN_ID" --repo ClickHouse/clickhouse-glue || true
+              echo  # gh may not end its output with a newline; keep annotations on their own line
+              read -r STATUS CONCL < <(gh api "repos/ClickHouse/clickhouse-glue/actions/runs/$RUN_ID" \
+                --jq '"\(.status) \(.conclusion)"' || echo "unknown unknown")
+              [ "$STATUS" = "completed" ] && break
+              echo "::warning::watch of $wf run $RUN_ID exited while run is $STATUS; re-watching ($attempt/5)"
+              sleep 10
+            done
+            if [ "$STATUS" != "completed" ]; then
+              echo "::error::Could not confirm $wf run $RUN_ID finished (last status: $STATUS)"
               FAILED=1
+            elif [ "$CONCL" != "success" ]; then
+              echo "::error::$wf run $RUN_ID concluded '$CONCL'"
+              FAILED=1
+            else
+              echo "$wf run $RUN_ID succeeded"
             fi
           done
           exit $FAILED
