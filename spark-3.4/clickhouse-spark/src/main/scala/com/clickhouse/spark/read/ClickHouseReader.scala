@@ -26,10 +26,11 @@ import org.apache.spark.sql.types._
 import com.clickhouse.spark.Metrics.{BLOCKS_READ, BYTES_READ}
 import com.clickhouse.client.api.query.QueryResponse
 
-abstract class ClickHouseReader[Record](
+/** The query of one input partition and its response, shared by the row readers and the columnar reader. */
+abstract class ClickHousePartitionReader[T](
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
-) extends PartitionReader[InternalRow]
+) extends PartitionReader[T]
     with ClickHouseHelper
     with SQLConfHelper
     with Logging {
@@ -47,14 +48,16 @@ abstract class ClickHouseReader[Record](
 
   def nodeClient: NodeClient = nodesClient.node
 
+  /** A column of the SELECT: its name, or the pushed-down expression it is named after. */
+  protected def selectItem(field: StructField): String =
+    if (scanJob.groupByClause.isDefined) field.name else s"`${field.name}`"
+
   lazy val scanQuery: String = {
     val selectItems =
       if (readSchema.isEmpty) {
         "1" // for case like COUNT(*) which prunes all columns
       } else {
-        readSchema.map {
-          field => if (scanJob.groupByClause.isDefined) field.name else s"`${field.name}`"
-        }.mkString(", ")
+        readSchema.map(selectItem).mkString(", ")
       }
     s"""SELECT $selectItems
        |FROM `$database`.`$table`
@@ -68,8 +71,11 @@ abstract class ClickHouseReader[Record](
 
   def format: String
 
+  /** The ClickHouse settings the format is read with. */
+  protected def formatSettings: Map[String, String] = Map.empty
+
   // , codec
-  lazy val resp: QueryResponse = nodeClient.queryAndCheck(scanQuery, format)
+  lazy val resp: QueryResponse = nodeClient.queryAndCheck(scanQuery, format, formatSettings)
 
   def totalBlocksRead: Long = 0L // resp.getSummary.getStatistics.getBlocks
 
@@ -79,6 +85,14 @@ abstract class ClickHouseReader[Record](
     TaskMetric(BLOCKS_READ, totalBlocksRead),
     TaskMetric(BYTES_READ, totalBytesRead)
   )
+
+  override def close(): Unit = nodesClient.close()
+}
+
+abstract class ClickHouseReader[Record](
+  scanJob: ScanJobDescription,
+  part: ClickHouseInputPartition
+) extends ClickHousePartitionReader[InternalRow](scanJob, part) {
 
   def streamOutput: Iterator[Record]
 
@@ -93,6 +107,4 @@ abstract class ClickHouseReader[Record](
   override def get: InternalRow = decode(currentRecord)
 
   def decode(record: Record): InternalRow
-
-  override def close(): Unit = nodesClient.close()
 }

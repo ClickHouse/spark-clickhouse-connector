@@ -16,7 +16,7 @@ package com.clickhouse.spark.read
 
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
-import com.clickhouse.spark.read.format.{ClickHouseBinaryReader, ClickHouseJsonReader}
+import com.clickhouse.spark.read.format.{ClickHouseArrowReader, ClickHouseBinaryReader, ClickHouseJsonReader}
 import com.clickhouse.spark.read.split.TaskSplit
 import com.clickhouse.spark.read.split.TaskSplit._
 import com.clickhouse.spark.read.split.partition.TablePartition
@@ -32,6 +32,7 @@ import org.apache.spark.sql.connector.read._
 import org.apache.spark.sql.connector.read.partitioning.{Partitioning, UnknownPartitioning}
 import org.apache.spark.sql.sources.Filter
 import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
+import org.apache.spark.sql.vectorized.ColumnarBatch
 import com.clickhouse.spark._
 import com.clickhouse.spark.telemetry.{UserAnalytics, UserAnalyticsEvents, UserAnalyticsFactory}
 import com.clickhouse.spark.expr.ExprRender
@@ -271,16 +272,29 @@ class ClickHouseBatchScan(
     this
   }
 
+  private def finalScanJob: ScanJobDescription =
+    scanJob.copy(filters = scanJob.filters ++ compilePushedFilters(runtimeFilters.toSeq))
+
   override def createReader(_partition: InputPartition): PartitionReader[InternalRow] = {
     val format = scanJob.readOptions.format
     val partition = _partition.asInstanceOf[ClickHouseInputPartition]
-    val finalScanJob = scanJob.copy(filters = scanJob.filters ++ compilePushedFilters(runtimeFilters.toSeq))
     format match {
       case "json" => new ClickHouseJsonReader(finalScanJob, partition)
       case "binary" => new ClickHouseBinaryReader(finalScanJob, partition)
       case unsupported => throw CHClientException(s"Unsupported read format: $unsupported")
     }
   }
+
+  // arrow is read in column batches, the other formats in rows
+  private def readsArrow: Boolean = scanJob.readOptions.format == "arrow"
+
+  override def columnarSupportMode(): Scan.ColumnarSupportMode =
+    if (readsArrow) Scan.ColumnarSupportMode.SUPPORTED else super.columnarSupportMode()
+
+  override def supportColumnarReads(partition: InputPartition): Boolean = readsArrow
+
+  override def createColumnarReader(partition: InputPartition): PartitionReader[ColumnarBatch] =
+    new ClickHouseArrowReader(finalScanJob, partition.asInstanceOf[ClickHouseInputPartition])
 
   override def supportedCustomMetrics(): Array[CustomMetric] = Array(
     BlocksReadMetric(),
