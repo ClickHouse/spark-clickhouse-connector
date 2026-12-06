@@ -1,0 +1,230 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.clickhouse.spark.read.format
+
+import com.clickhouse.client.api.ClientConfigProperties
+import com.clickhouse.spark.exception.CHClientException
+import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHousePartitionReader, ScanJobDescription}
+import org.apache.arrow.memory.BufferAllocator
+import org.apache.arrow.vector.VectorSchemaRoot
+import org.apache.arrow.vector.ipc.ArrowStreamReader
+import org.apache.spark.sql.clickhouse.SparkUtils
+import org.apache.spark.sql.types._
+import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarBatch}
+
+import java.io.{ByteArrayOutputStream, IOException, InputStream, PushbackInputStream}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util
+
+/**
+ * Reads a partition as ClickHouse `ArrowStream` and hands Spark each record batch as a [[ColumnarBatch]] over the
+ * Arrow vectors, without copying them. ClickHouse sends one record batch per block.
+ *
+ * ClickHouse converts the values Arrow cannot carry as their Spark type, see [[ClickHouseArrowReader.selectItem]];
+ * the others arrive in the Arrow type ClickHouse stores them as, which [[ClickHouseArrowColumnVector]] reads.
+ */
+class ClickHouseArrowReader(
+  scanJob: ScanJobDescription,
+  part: ClickHouseInputPartition
+) extends ClickHousePartitionReader[ColumnarBatch](scanJob, part) {
+
+  override val format: String = "ArrowStream"
+
+  override protected def formatSettings: Map[String, String] = ClickHouseArrowReader.settings
+
+  override protected def selectItem(field: StructField): String =
+    ClickHouseArrowReader.selectItem(super.selectItem(field), field)
+
+  private val allocator: BufferAllocator = SparkUtils.spawnArrowAllocator("reader for ClickHouse")
+
+  // opened by the first next(), which sends the query
+  private var stream: Option[ClickHouseArrowStream] = None
+
+  private var batch: ColumnarBatch = _
+
+  override def next(): Boolean = {
+    val opened = stream.getOrElse {
+      val arrowStream = new ClickHouseArrowStream(resp.getInputStream, allocator)
+      stream = Some(arrowStream)
+      arrowStream
+    }
+    val loaded = opened.loadNextBatch()
+    if (loaded) batch = columnarBatch(opened.root)
+    loaded
+  }
+
+  override def get: ColumnarBatch = batch
+
+  private def columnarBatch(root: VectorSchemaRoot): ColumnarBatch = {
+    val vectors = root.getFieldVectors
+    // a query that selects no column, e.g. for COUNT(*), still returns a constant per row
+    val columns: Array[ColumnVector] =
+      if (readSchema.isEmpty) Array.empty
+      else if (vectors.size != readSchema.length) {
+        throw CHClientException(s"Expected ${readSchema.length} Arrow columns but ClickHouse sent ${root.getSchema}")
+      } else {
+        readSchema.fields.zipWithIndex.map { case (field, ordinal) =>
+          ClickHouseArrowColumnVector(field.name, field.dataType, vectors.get(ordinal))
+        }
+      }
+    new ColumnarBatch(columns, root.getRowCount)
+  }
+
+  // the vectors go back to the allocator before it is closed
+  override def close(): Unit =
+    try stream.foreach(_.close())
+    finally
+      try allocator.close()
+      finally super.close()
+}
+
+/**
+ * The record batches of a ClickHouse `ArrowStream` response.
+ *
+ * When a query fails after ClickHouse started sending its result, ClickHouse writes the error as text into the
+ * response, which Arrow would read as the length of its next message. Every Arrow message starts with a continuation
+ * marker, so anything else in its place fails the read, and so does a response that ends before the end-of-stream
+ * message.
+ */
+class ClickHouseArrowStream(response: InputStream, allocator: BufferAllocator) extends AutoCloseable {
+  import ClickHouseArrowStream._
+
+  private val in = new PushbackInputStream(response, CONTINUATION.length)
+  private val reader = new ArrowStreamReader(in, allocator)
+  private var schemaRead = false
+
+  /** The vectors of the batch that loadNextBatch loaded last. */
+  def root: VectorSchemaRoot = reader.getVectorSchemaRoot
+
+  def loadNextBatch(): Boolean = {
+    if (!schemaRead) {
+      expectMessage()
+      reader.getVectorSchemaRoot
+      schemaRead = true
+    }
+    expectMessage()
+    reader.loadNextBatch()
+  }
+
+  private def expectMessage(): Unit = {
+    val start = new Array[Byte](CONTINUATION.length)
+    var read = 0
+    var count = 0
+    while (read < start.length && count >= 0) {
+      count = in.read(start, read, start.length - read)
+      if (count > 0) read += count
+    }
+    if (read == 0) {
+      throw CHClientException("The Arrow result of ClickHouse ended before its end-of-stream message")
+    }
+    if (!util.Arrays.equals(start, CONTINUATION)) throw failure(start, read)
+    in.unread(start)
+  }
+
+  /** The error ClickHouse wrote in place of an Arrow message; `start` holds its first `read` bytes. */
+  private def failure(start: Array[Byte], read: Int): CHClientException = {
+    val text = new ByteArrayOutputStream()
+    text.write(start, 0, read)
+    // Byte by byte: ClickHouse breaks the response off after the error, and the client then fails a longer read
+    // instead of returning the bytes it has.
+    val brokenOff =
+      try {
+        var next = in.read()
+        while (next >= 0 && text.size < MAX_ERROR_LENGTH) {
+          text.write(next)
+          next = in.read()
+        }
+        None
+      } catch {
+        case e: IOException => Some(e)
+      }
+    CHClientException(
+      "ClickHouse failed while sending its Arrow result: " + new String(text.toByteArray, UTF_8).trim,
+      cause = brokenOff
+    )
+  }
+
+  override def close(): Unit = reader.close()
+}
+
+object ClickHouseArrowStream {
+  // the first four bytes of every Arrow IPC message
+  private val CONTINUATION = Array.fill[Byte](4)(-1)
+  private val MAX_ERROR_LENGTH = 4096
+}
+
+object ClickHouseArrowReader {
+
+  // Plain, uncompressed vectors: the reader decodes no dictionaries and Spark bundles no Arrow codec before 4.1.
+  val settings: Map[String, String] = Map(
+    "output_format_arrow_compression_method" -> "none",
+    "output_format_arrow_low_cardinality_as_dictionary" -> "0",
+    "output_format_arrow_string_as_string" -> "1",
+    "output_format_arrow_fixed_string_as_fixed_byte_array" -> "1"
+  ).map { case (name, value) => ClientConfigProperties.serverSetting(name) -> value }
+
+  // Int128, UInt128, Int256 and UInt256 as the connector maps them; Arrow carries them as bytes without a sign
+  private val WideInteger = DecimalType(38, 0)
+
+  /**
+   * How the query selects `item`, read as `field`. ClickHouse converts the values Arrow cannot carry as their Spark
+   * type; every other value is sent as it is stored.
+   */
+  def selectItem(item: String, field: StructField): String =
+    converted(item, field.dataType, field.nullable, depth = 0).getOrElse(item)
+
+  /** `value` converted for Arrow, or None when it is sent as it is. `depth` numbers the lambda parameters. */
+  private def converted(value: String, dataType: DataType, nullable: Boolean, depth: Int): Option[String] =
+    dataType match {
+      // Enum, UUID, IPv4, IPv6 and JSON read as string; a String stays as it is
+      case StringType => Some(s"toString($value)")
+      case WideInteger => Some(s"toDecimal128($value, 0)")
+      // JSON and Variant, which have no Arrow type
+      case VariantType => Some(s"toJSONString($value)")
+      // Nothing, which ClickHouse 26.3 and older cannot write to Arrow
+      case NullType => Some(s"CAST($value AS Nullable(UInt8))")
+      case ArrayType(elementType, containsNull) =>
+        val element = s"x$depth"
+        converted(element, elementType, containsNull, depth + 1)
+          .map(convertedElement => s"arrayMap($element -> $convertedElement, $value)")
+      case MapType(keyType, valueType, valueContainsNull) =>
+        val (key, mapValue) = (s"k$depth", s"v$depth")
+        val convertedKey = converted(key, keyType, nullable = false, depth + 1)
+        val convertedValue = converted(mapValue, valueType, valueContainsNull, depth + 1)
+        if (convertedKey.isEmpty && convertedValue.isEmpty) None
+        else {
+          Some(s"mapApply(($key, $mapValue) -> " +
+            s"(${convertedKey.getOrElse(key)}, ${convertedValue.getOrElse(mapValue)}), $value)")
+        }
+      case struct: StructType =>
+        val elements = struct.fields.indices.map(ordinal => s"tupleElement($value, ${ordinal + 1})")
+        val convertedElements = struct.fields.zip(elements).map { case (field, element) =>
+          converted(element, field.dataType, field.nullable, depth)
+        }
+        if (convertedElements.forall(_.isEmpty)) None
+        else if (nullable) {
+          // tuple(...) would turn a NULL tuple into a tuple of NULLs
+          throw CHClientException(
+            s"read.format=arrow does not read the nullable ${struct.catalogString}: " +
+              "its fields need a conversion that would lose which tuples are NULL"
+          )
+        } else {
+          Some(convertedElements.zip(elements).map { case (convertedElement, element) =>
+            convertedElement.getOrElse(element)
+          }.mkString("tuple(", ", ", ")"))
+        }
+      case _ => None
+    }
+}

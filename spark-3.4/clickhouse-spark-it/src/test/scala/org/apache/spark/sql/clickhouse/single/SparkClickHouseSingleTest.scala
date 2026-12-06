@@ -15,7 +15,7 @@
 package org.apache.spark.sql.clickhouse.single
 
 import com.clickhouse.spark.base.{ClickHouseProvider, ClickHouseSingleMixIn, RetryUtils}
-import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseReader}
+import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHousePartitionReader}
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.clickhouse.SparkTest
@@ -61,8 +61,10 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
       .getOrElse(fail(s"no ClickHouse scan in ${df.queryExecution.sparkPlan}"))
       .asInstanceOf[ClickHouseBatchScan]
     scan.planInputPartitions.toSeq.map { partition =>
-      val reader = scan.createReader(partition).asInstanceOf[ClickHouseReader[_]]
-      try reader.scanQuery.replaceAll("\\s+", " ").trim
+      val reader =
+        if (scan.supportColumnarReads(partition)) scan.createColumnarReader(partition)
+        else scan.createReader(partition)
+      try reader.asInstanceOf[ClickHousePartitionReader[_]].scanQuery.replaceAll("\\s+", " ").trim
       finally reader.close()
     }
   }

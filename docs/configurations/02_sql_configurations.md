@@ -21,7 +21,7 @@ spark.clickhouse.ignoreUnsupportedTransform|true|ClickHouse supports using compl
 spark.clickhouse.read.compression.codec|lz4|The codec used to decompress data for reading. Supported codecs: none, lz4.|0.5.0
 spark.clickhouse.read.distributed.convertLocal|true|When reading Distributed table, read local table instead of itself. If `true`, ignore `spark.clickhouse.read.distributed.useClusterNodes`.|0.1.0
 spark.clickhouse.read.fixedStringAs|binary|Read ClickHouse FixedString type as the specified Spark data type. Supported types: binary, string|0.8.0
-spark.clickhouse.read.format|json|Serialize format for reading. Supported formats: json, binary|0.6.0
+spark.clickhouse.read.format|json|Serialize format for reading. Supported formats: json, binary, arrow|0.6.0
 spark.clickhouse.read.jsonAs|variant|[Spark 4.0+ only] Read ClickHouse JSON type as the specified Spark data type. Supported types: variant (VariantType), string|0.9.0
 spark.clickhouse.read.pushdown.topN|true|Whether to push down `ORDER BY ... LIMIT n` (top-N) to ClickHouse. When `true`, eligible sort orders combined with a LIMIT are translated into a ClickHouse `ORDER BY ... LIMIT n` clause and Spark performs a final merge across input partitions. When `false`, the `ORDER BY ... LIMIT n` is left for Spark to evaluate; plain `LIMIT n` queries (no `ORDER BY`) are unaffected.|0.10.1
 spark.clickhouse.read.runtimeFilter.enabled|false|Enable runtime filter for reading.|0.8.0

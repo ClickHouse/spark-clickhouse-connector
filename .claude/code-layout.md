@@ -139,6 +139,9 @@ The six trees diverge in narrow, predictable places. Diff carefully:
   release adds an interface only one tree implements. Always grep the actual
   `extends ScanBuilder with ...` line in each tree before assuming
   identical surface.
+- **`Scan.columnarSupportMode` exists from Spark 3.5.** `ClickHouseBatchScan`
+  overrides it in 3.5 / 4.0 / 4.1 / 4.2 (`SUPPORTED` for `read.format=arrow`);
+  3.3 / 3.4 report columnar reads through `supportColumnarReads` alone.
 - **Spark 4.2 widened catalyst case classes the connector pattern-matches
   on.** `TransformExpression` gained a 4th field (`reducedWith`), and
   `CharType` / `VarcharType` gained a `collation` field, so `spark-4.2/`
@@ -151,7 +154,8 @@ The six trees diverge in narrow, predictable places. Diff carefully:
 
 The symbols `VariantType`, `VariantVal`, and `Variant` do not exist on the
 Spark 3.x classpath. Variant-handling code — the 4.x `ClickHouseArrowStreamWriter`
-override of `revisedDataSchema`, its `variantToJsonString` helper,
+override of `revisedDataSchema`, its `variantToJsonString` helper, the
+`VariantType` cases of `ClickHouseArrowReader` and `ClickHouseArrowColumnVector`,
 schema-mapping branches, related tests — lives **only** in the 4.x trees
 (`spark-4.0/`, `spark-4.1/`, `spark-4.2/`). (The base `ClickHouseWriter.revisedDataSchema`
 field itself exists in every version; only the Variant-rewrite override is
@@ -170,13 +174,20 @@ wraps `com.clickhouse.client.api.Client` from `com.clickhouse:client-v2`.
 - `Client` and `NodeClient` are `AutoCloseable`. The catalog owns the
   top-level instance; per-shard clients live in `ClusterClient`.
 - **Read wire formats:** `json` → `JSONCompactEachRowWithNamesAndTypes`,
-  `binary` → `RowBinaryWithNamesAndTypes`. Selected via
-  `spark.clickhouse.read.format`.
+  `binary` → `RowBinaryWithNamesAndTypes`, `arrow` → `ArrowStream`. Selected via
+  `spark.clickhouse.read.format`. `json` and `binary` are read row by row
+  (`ClickHouseReader`); `arrow` is read in column batches
+  (`ClickHouseArrowReader`, through `supportColumnarReads` /
+  `createColumnarReader`).
 - **Write wire formats:** `json` → `JSONEachRow`, `arrow` → `ArrowStream`.
   Selected via `spark.clickhouse.write.format`.
-- **Read and write format names are not symmetric** — `arrow` is write-only,
-  `binary` is read-only. New data types must be wired through every format
-  the user could pick on either side, not just the default.
+- **Read and write format names are not symmetric** — `binary` is read-only;
+  `json` and `arrow` exist on both sides. New data types must be wired through
+  every format the user could pick on either side, not just the default. For
+  the `arrow` read format that is two places: `ClickHouseArrowReader.selectItem`
+  (what ClickHouse converts in the query because Arrow cannot carry it as its
+  Spark type) and `ClickHouseArrowColumnVector` (the pairs of a Spark type and
+  an Arrow vector that are read; any other pair fails the read).
 - **`Client.Builder.setOption(...)` silently drops arbitrary ClickHouse
   server settings.** Only keys prefixed with `clickhouse_setting_` are
   translated into URL params / `SETTINGS` clauses; everything else is stored
