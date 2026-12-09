@@ -63,7 +63,7 @@ object SchemaUtils extends SQLConfHelper with Logging {
       case Float64 => Some(DoubleType)
       case Date | Date32 => Some(DateType)
       case DateTime | DateTime32 | DateTime64 => Some(TimestampType)
-      case ClickHouseDataType.Decimal if chColumn.getScale <= 38 =>
+      case ClickHouseDataType.Decimal if chColumn.getPrecision <= 38 =>
         Some(DecimalType(chColumn.getPrecision, chColumn.getScale))
       case Decimal32 => Some(DecimalType(9, chColumn.getScale))
       case Decimal64 => Some(DecimalType(18, chColumn.getScale))
