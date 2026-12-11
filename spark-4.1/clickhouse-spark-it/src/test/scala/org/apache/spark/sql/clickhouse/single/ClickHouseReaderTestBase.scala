@@ -878,6 +878,40 @@ trait ClickHouseReaderTestBase extends SparkClickHouseSingleTest {
       assert(result(2).getString(1) != null)
     }
   }
+  test("decode IPv6 - text as ClickHouse prints it") {
+    withKVTable("test_db", "test_ipv6_text", valueColDef = "IPv6") { (actualDb: String, actualTbl: String) =>
+      runClickHouseSQL(
+        s"""INSERT INTO $actualDb.test_ipv6_text VALUES
+           |(1, '::'),
+           |(2, '2001:DB8:0:0:0:0:0:1'),
+           |(3, '2001:db8:0:0:1:0:0:1'),
+           |(4, '2001:db8:0:1:1:1:1:1'),
+           |(5, '::ffff:10.0.0.1'),
+           |(6, '::10.0.0.1')
+           |""".stripMargin
+      )
+
+      val df = readTableWithBothAPIs(actualDb, actualTbl, columns = "key, value", orderBy = Some("key"))
+      checkAnswer(
+        df,
+        Row(1, "::") :: Row(2, "2001:db8::1") :: Row(3, "2001:db8::1:0:0:1") :: Row(4, "2001:db8:0:1:1:1:1:1") ::
+          Row(5, "::ffff:10.0.0.1") :: Row(6, "::10.0.0.1") :: Nil
+      )
+    }
+  }
+  test("decode IPv6 - IPv4-mapped address nested in a Tuple, an Array and a Map") {
+    withKVTable("test_db", "test_ipv6_nested", valueColDef = "Tuple(String, Array(IPv6), Map(String, IPv6))") {
+      (actualDb: String, actualTbl: String) =>
+        runClickHouseSQL(
+          s"""INSERT INTO $actualDb.test_ipv6_nested VALUES
+             |(1, ('x', ['::ffff:10.0.0.1'], {'k': '::ffff:10.0.0.1'}))
+             |""".stripMargin
+        )
+
+        val df = readTableWithBothAPIs(actualDb, actualTbl, columns = "key, value", orderBy = Some("key"))
+        checkAnswer(df, Row(1, Row("x", Seq("::ffff:10.0.0.1"), Map("k" -> "::ffff:10.0.0.1"))) :: Nil)
+    }
+  }
   test("decode JSON - nullable with null values") {
     withKVTable("test_db", "test_json_null", valueColDef = "Nullable(String)") {
       (actualDb: String, actualTbl: String) =>
