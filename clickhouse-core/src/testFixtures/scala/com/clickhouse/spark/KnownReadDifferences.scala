@@ -35,7 +35,8 @@ package com.clickhouse.spark
  *   Array that mixes in IPv4-mapped addresses    works                     fails (clickhouse-java#3192)
  * Enum8, Enum16                                  works                     works
  * FixedString                                    works                     works
- *   bytes that are not UTF-8                     fails                     replaced (#642)
+ *   bytes that are not UTF-8                     fails                     works
+ *   the same in an Array, Map or Tuple           fails                     replaced (#642)
  * IntervalYear to IntervalSecond                 fails                     fails
  * Nullable, Array, Tuple                         works                     works
  * Map                                            works                     works
@@ -91,7 +92,7 @@ object KnownReadDifferences {
     json("bytes that are not UTF-8 fail", ".*_not_utf8"),
     json("the key a is lost in JSON that also has the key a.b", "json_types.document_dotted_keys"),
 
-    binary("bytes that are not UTF-8 are replaced (#642)", ".*_not_utf8"),
+    binary("bytes that are not UTF-8 are replaced in an Array, Map or Tuple (#642)", "nested_types.*_not_utf8"),
     binary("IPv6 is not written as ClickHouse does (#644)", ".*ipv6.*"),
     binary("dates, times and enums fail in JSON and Variant", "(json_types.path|variant_types.variant)_(nullable_|array_)?(date|enum).*|json_types.document_dates"),
     binary("arrays become objects in JSON and Variant", "json_.*(path_array|document_(arrays|mixed_(types|array))).*|variant_types.*_arrays"),
