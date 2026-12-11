@@ -31,7 +31,7 @@ package com.clickhouse.spark
  * Date, Date32, DateTime, DateTime64             works                     works
  *   type with a time zone                        shifted (#615)            works
  * String, LowCardinality(String), UUID, IPv4     works                     works
- * IPv6                                           works                     0:0:0:0:0:0:0:1 for ::1 (#644)
+ * IPv6                                           works                     works
  *   Array that mixes in IPv4-mapped addresses    works                     fails (clickhouse-java#3192)
  * Enum8, Enum16                                  works                     works
  * FixedString                                    works                     works
@@ -44,6 +44,7 @@ package com.clickhouse.spark
  *   nested object                                works                     {"a.b": 1} for {"a": {"b": 1}}
  *   array                                        works                     becomes an object
  *   path of type Date, DateTime or Enum          works                     fails
+ *   path of type IPv6                            works                     0:0:0:0:0:0:0:1 for ::1 (#644)
  *   text that looks like a date or time          works                     fails
  *   keys "a" and "a.b" in one document           "a" is lost               works
  * JSON on Spark 3.x                              empty string (#639)       text of a Java object (#639)
@@ -52,6 +53,7 @@ package com.clickhouse.spark
  *   array                                        works                     becomes an object
  *   named Tuple                                  works                     becomes an array
  *   Date, DateTime or Enum                       works                     fails
+ *   IPv6                                         works                     0:0:0:0:0:0:0:1 for ::1 (#644)
  * Variant on Spark 3.x                           not supported             not supported
  * Time, Time64, BFloat16, Dynamic, Point,        not supported             not supported
  * Polygon, AggregateFunction, Nested,
@@ -92,7 +94,8 @@ object KnownReadDifferences {
     json("the key a is lost in JSON that also has the key a.b", "json_types.document_dotted_keys"),
 
     binary("bytes that are not UTF-8 are replaced (#642)", ".*_not_utf8"),
-    binary("IPv6 is not written as ClickHouse does (#644)", ".*ipv6.*"),
+    binary("IPv6 is not written as ClickHouse does in JSON and Variant (#644)", "(json|variant)_types.*ipv6.*"),
+    binary("an Array that mixes in IPv4-mapped addresses fails (clickhouse-java#3192)", "nested_types.array_ipv6_from_ipv4"),
     binary("dates, times and enums fail in JSON and Variant", "(json_types.path|variant_types.variant)_(nullable_|array_)?(date|enum).*|json_types.document_dates"),
     binary("arrays become objects in JSON and Variant", "json_.*(path_array|document_(arrays|mixed_(types|array))).*|variant_types.*_arrays"),
     binary("nested objects are flattened to a.b in JSON", "json_types.document_nested_objects"),
