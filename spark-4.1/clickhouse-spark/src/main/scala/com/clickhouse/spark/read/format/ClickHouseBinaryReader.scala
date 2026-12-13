@@ -128,7 +128,7 @@ class ClickHouseBinaryReader(
           case bi: java.math.BigInteger => BigDecimal(bi)
           case bd: java.math.BigDecimal => BigDecimal(bd)
         }
-        Decimal(dec.setScale(d.scale))
+        Decimal(dec, d.precision, d.scale)
       case TimestampType =>
         var _instant = value.asInstanceOf[ZonedDateTime].withZoneSameInstant(ZoneOffset.UTC)
         TimeUnit.SECONDS.toMicros(_instant.toEpochSecond) + TimeUnit.NANOSECONDS.toMicros(_instant.getNano())

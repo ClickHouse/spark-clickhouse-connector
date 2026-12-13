@@ -719,6 +719,22 @@ trait ClickHouseReaderTestBase extends SparkClickHouseSingleTest {
       assert(result(2).getDecimal(1) != null)
     }
   }
+  test("decode Int128 - a value above 38 digits fails instead of reading as NULL") {
+    withKVTable("test_db", "test_int128_overflow", valueColDef = "Int128") { (actualDb: String, actualTbl: String) =>
+      runClickHouseSQL(
+        s"""INSERT INTO $actualDb.test_int128_overflow VALUES
+           |(1, 7),
+           |(2, 100000000000000000000000000000000000000),
+           |(3, 8)
+           |""".stripMargin
+      )
+
+      val e = intercept[Exception] {
+        readTableWithBothAPIs(actualDb, actualTbl, columns = "key, value", orderBy = Some("key")).collect()
+      }
+      assert(e.getMessage.contains("exceeds max precision 38"))
+    }
+  }
   test("decode Int128 - nullable with null values") {
     withKVTable("test_db", "test_int128_null", valueColDef = "Nullable(Int128)") {
       (actualDb: String, actualTbl: String) =>
