@@ -68,8 +68,11 @@ abstract class ClickHouseReader[Record](
 
   def format: String
 
+  /** Client options this format needs on its scan query. */
+  def querySettings: Map[String, String] = Map.empty
+
   // , codec
-  lazy val resp: QueryResponse = nodeClient.queryAndCheck(scanQuery, format)
+  lazy val resp: QueryResponse = nodeClient.queryAndCheck(scanQuery, format, querySettings)
 
   def totalBlocksRead: Long = 0L // resp.getSummary.getStatistics.getBlocks
 
