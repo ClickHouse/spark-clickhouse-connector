@@ -128,6 +128,16 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     }
   }
 
+  test("a read option setting useClusterNodes on a Distributed table read through its engine fails") {
+    Seq(SPLIT_STRATEGY_NONE, SPLIT_STRATEGY_BY_PARTITION, SPLIT_STRATEGY_BY_PRIMARY_KEY).foreach { strategy =>
+      val error = intercept[IllegalArgumentException](batchScan(scanJob(strategy, useClusterNodes = true)).taskSplit)
+      assert(error.getMessage.contains(s"`${READ_DISTRIBUTED_USE_CLUSTER_NODES.key}` is not support yet."), strategy)
+    }
+    // read by shard, the cluster's nodes are read anyway
+    val byShard = batchScan(scanJob(shards = 4, tasks = Some(2), useClusterNodes = true)).inputPartitions
+    assert(byShard.length === 4)
+  }
+
   test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {
     val filters = Seq(PushedFilter.Compare("id", PushedFilter.Op.Gt, "1"), PushedFilter.Other("a OR b", Set("a", "b")))
     val filtered = scanJob().copy(filters = filters)
@@ -251,11 +261,12 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     strategy: String = SPLIT_STRATEGY_BY_PRIMARY_KEY,
     shards: Int = 0,
     tasks: Option[Int] = Some(4),
-    rowsPerTask: Option[Long] = None
+    rowsPerTask: Option[Long] = None,
+    useClusterNodes: Boolean = false
   ): ScanJobDescription = {
     val readOptions = new java.util.HashMap[String, String]()
     readOptions.put(READ_DISTRIBUTED_CONVERT_LOCAL.key, (shards > 0).toString)
-    readOptions.put(READ_DISTRIBUTED_USE_CLUSTER_NODES.key, "false")
+    readOptions.put(READ_DISTRIBUTED_USE_CLUSTER_NODES.key, useClusterNodes.toString)
     readOptions.put(READ_SPLIT_STRATEGY.key, strategy)
     tasks.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, n.toString))
     rowsPerTask.foreach(n => readOptions.put(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, n.toString))

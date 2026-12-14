@@ -30,6 +30,7 @@ import com.clickhouse.spark.read.split.primarykey.{
 import com.clickhouse.spark.read.split.primarykey.PrimaryKeySplitSettings.{RowsPerTask, Tasks}
 import com.clickhouse.spark.spec.{DistributedEngineSpec, Nodes, TableSpec}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
+  READ_DISTRIBUTED_USE_CLUSTER_NODES,
   READ_SETTINGS,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED
@@ -54,10 +55,15 @@ private[read] class TaskSplitPlanner(
     scanJob.tableEngineSpec.isInstanceOf[DistributedEngineSpec] && !scanJob.readOptions.convertDistributedToLocal
 
   /** Each strategy falls back to one task on its own, never to another split, and says why. */
-  def plan(): TaskSplit = scanJob.readOptions.taskSplitStrategy match {
-    case TaskSplitStrategy.NoSplit => wholeTableTask(Chosen)
-    case TaskSplitStrategy.ByPartition => planPartitionSplit()
-    case TaskSplitStrategy.ByPrimaryKey => planPrimaryKeySplit()
+  def plan(): TaskSplit = {
+    // unsupported: true fails the conf's own check when read, and this throw should that check go
+    if (readThroughDistributedEngine && scanJob.readOptions.useClusterNodesForDistributed)
+      throw CHClientException(s"${READ_DISTRIBUTED_USE_CLUSTER_NODES.key} is not supported yet.")
+    scanJob.readOptions.taskSplitStrategy match {
+      case TaskSplitStrategy.NoSplit => wholeTableTask(Chosen)
+      case TaskSplitStrategy.ByPartition => planPartitionSplit()
+      case TaskSplitStrategy.ByPrimaryKey => planPrimaryKeySplit()
+    }
   }
 
   private def planPartitionSplit(): TaskSplit =
