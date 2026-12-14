@@ -15,6 +15,7 @@
 package org.apache.spark.sql.clickhouse
 
 import com.clickhouse.data.ClickHouseCompression
+import com.clickhouse.spark.read.TaskSplitStrategy
 import org.apache.spark.internal.config.ConfigEntry
 import org.apache.spark.sql.catalyst.SQLConfHelper
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
@@ -49,6 +50,15 @@ class ReadOptions(_options: JMap[String, String]) extends SparkOptions {
 
   def splitByPartitionId: Boolean =
     eval(READ_SPLIT_BY_PARTITION_ID.key, READ_SPLIT_BY_PARTITION_ID)
+
+  def taskSplitStrategy: TaskSplitStrategy =
+    TaskSplitStrategy.of(eval(READ_SPLIT_STRATEGY.key, READ_SPLIT_STRATEGY))
+
+  def byPrimaryKeyParallelismFixed: Option[Int] =
+    eval(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key, READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED)
+
+  def byPrimaryKeyParallelismByTargetRows: Option[Long] =
+    eval(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key, READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS)
 
   def compressionCodec: ClickHouseCompression =
     ClickHouseCompression.fromEncoding(eval(READ_COMPRESSION_CODEC.key, READ_COMPRESSION_CODEC))

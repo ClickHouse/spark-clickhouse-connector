@@ -35,7 +35,8 @@ object UserAnalyticsEvents {
       scanJob.tableSpec.uuid,
       scanJob.tableSpec.engine,
       scanJob.readOptions.format,
-      scanJob.readOptions.convertDistributedToLocal
+      scanJob.readOptions.convertDistributedToLocal,
+      readSplitStrategy = Some(scanJob.readOptions.taskSplitStrategy.name)
     )
 
   def writeEvent(writeJob: WriteJobDescription): UserAnalyticsEvent =
@@ -45,7 +46,8 @@ object UserAnalyticsEvents {
       writeJob.tableSpec.uuid,
       writeJob.tableSpec.engine,
       writeJob.writeOptions.format,
-      writeJob.writeOptions.convertDistributedToLocal
+      writeJob.writeOptions.convertDistributedToLocal,
+      readSplitStrategy = None
     )
 
   private def event(
@@ -54,7 +56,8 @@ object UserAnalyticsEvents {
     tableUuid: String,
     engine: String,
     format: String,
-    convertLocal: Boolean
+    convertLocal: Boolean,
+    readSplitStrategy: Option[String]
   ): UserAnalyticsEvent =
     UserAnalyticsEvent(
       event = eventType,
@@ -64,6 +67,7 @@ object UserAnalyticsEvents {
       format = format,
       engine = engine,
       convertLocal = convertLocal,
+      readSplitStrategy = readSplitStrategy,
       serverVersion = UserAnalyticsEvent.serverVersion(node),
       streaming = Try(SparkSession.active.sparkContext.getLocalProperty(STREAMING_QUERY_ID)).toOption.exists(_ != null)
     )
