@@ -98,7 +98,6 @@ private[read] class TaskSplitPlanner(
   // the ClickHouse partitions of every split table, listed on its first node
   private def listPartitions(): Seq[TablePartition] = splitTables.flatMap { case SplitTable(table, nodes) =>
     Utils.tryWithResource(NodeClient(nodes.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
-      // strict: on Scala 2.12 the listing streams from the response, which closes with the client
       val listed = queryPartitionSpec(table.database, table.name).toList
       TablePartition.plan(table, nodes, listed, byId = scanJob.readOptions.splitByPartitionId)
     }

@@ -304,7 +304,6 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     if (columnOutput.isEmpty) {
       actionIfNoSuchTable(database, table)
     }
-    // strict: on Scala 2.12 the records stream from the response, which closes with the client
     columnOutput.records.map(row => (row.get("name").asText, row.get("type").asText)).toList
   }
 
