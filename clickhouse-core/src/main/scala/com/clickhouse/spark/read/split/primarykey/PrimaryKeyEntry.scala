@@ -14,7 +14,6 @@
 
 package com.clickhouse.spark.read.split.primarykey
 
-import com.clickhouse.spark.Utils
 import com.clickhouse.spark.expr.PushedFilter
 
 /**
@@ -27,7 +26,7 @@ sealed private[primarykey] trait PrimaryKeyEntry {
   def keyType: PrimaryKeyType
 
   /** In the cut query, where the entry is a column of the index. */
-  def identifier: String = Utils.wrapBackQuote(name)
+  def identifier: String = SqlText.quoteIdentifier(name)
 
   /** A comparison or IN filter as a condition on this entry's index values, when it constrains them. */
   def indexCondition(filter: PushedFilter): Option[String]
@@ -35,7 +34,7 @@ sealed private[primarykey] trait PrimaryKeyEntry {
 
 /** A table column, written back-quoted. */
 private[primarykey] case class ColumnEntry(name: String, keyType: PrimaryKeyType) extends PrimaryKeyEntry {
-  def sql: String = Utils.wrapBackQuote(name)
+  def sql: String = SqlText.quoteIdentifier(name)
 
   def indexCondition(filter: PushedFilter): Option[String] = filter match {
     // the index column is named as the table column, so the filter applies as it is

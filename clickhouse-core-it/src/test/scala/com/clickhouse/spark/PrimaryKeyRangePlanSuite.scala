@@ -173,6 +173,18 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     }
   }
 
+  test("a key column with a back-quote or a backslash in its name is cut on, the name escaped") {
+    withTable(
+      mergeTree("(`a\\`b` UInt64, `c\\\\d` UInt64)", "ORDER BY (`a\\`b`, `c\\\\d`)"),
+      s"SELECT number % 100, number FROM numbers($rows)"
+    ) { table =>
+      val ranges = table.ranges(4)
+      assert(ranges.length === 4)
+      assert(ranges.forall(_.key == Seq("`a\\`b`", "`c\\\\d`")))
+      table.assertCovers(ranges)
+    }
+  }
+
   test("a key of two expressions is cut on, each on the values of its own index column") {
     // the index names them `intDiv(k, 1000)` and `modulo(k, 1000)`, and each is written as its own name rebuilds to
     withTable(
