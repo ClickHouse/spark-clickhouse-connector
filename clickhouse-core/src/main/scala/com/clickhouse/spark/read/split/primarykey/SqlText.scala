@@ -76,4 +76,8 @@ private[primarykey] object SqlText {
     expressions += current.toString.trim
     if (depth == 0 && quote.isEmpty) Some(expressions.result()) else None
   }
+
+  /** The assignments of the settings `names` in a SETTINGS list, as written and in their order. */
+  def assignmentsOf(names: Set[String], settings: String): Seq[String] =
+    splitAtTopLevelCommas(settings).getOrElse(Nil).filter(assignment => names(assignment.takeWhile(_ != '=').trim))
 }

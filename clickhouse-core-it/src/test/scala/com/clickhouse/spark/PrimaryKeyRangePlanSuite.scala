@@ -348,6 +348,37 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     }
   }
 
+  test("the cut query runs under the time zone the server passthrough settings give a task's query") {
+    // a task's query runs under all of them; the cut query takes those that set the time zone, so both tell the same
+    withTable(
+      mergeTree("(ts DateTime, id UInt32)", "ORDER BY (toStartOfDay(ts), id)"),
+      s"SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number FROM numbers($rows)"
+    ) { table =>
+      // the cut query tells Asia/Tokyo, as a task's query would, so the key expression is not cut on
+      val underTokyo = Left(NotSplittable(
+        s"session_timezone is Asia/Tokyo, not the server's time zone, ${table.serverTimeZone}, so a key expression " +
+          "may evaluate differently in a task than in the primary index"
+      ))
+      assert(table.withServerPassthroughSettings("session_timezone='Asia/Tokyo'").plan(8) === underTokyo)
+      // a settings profile sets it too; not on Cloud, whose replicas learn of a new profile with a delay
+      if (!isCloud) withSettingsProfile("session_timezone = 'Asia/Tokyo'") { profile =>
+        assert(table.withServerPassthroughSettings(s"profile='$profile'").plan(8) === underTokyo)
+      }
+    }
+  }
+
+  test("the cut query runs under no other server passthrough setting") {
+    withTable(
+      mergeTree("(ts DateTime, id UInt32)", "ORDER BY (toStartOfDay(ts), id)"),
+      s"SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number FROM numbers($rows)"
+    ) { table =>
+      // either of these would fail the cut query and leave the table one task
+      val ranges = table.withServerPassthroughSettings("use_query_cache=1, max_result_rows=1").ranges(8)
+      assert(ranges.length === 8)
+      assert(ranges.forall(_.key == Seq("toStartOfDay(`ts`)", "`id`")))
+    }
+  }
+
   test("a filter on the column of a time function in the key places the cuts within the rows it keeps") {
     // a row a second for five and a half hours; the filter keeps the last hour and a half
     withTable(
@@ -442,7 +473,9 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     }
   }
 
-  private case class Table(name: String)(implicit client: NodeClient) {
+  private case class Table(name: String, serverPassthroughSettings: Option[String] = None)(implicit
+    client: NodeClient
+  ) {
 
     private def records(sql: String) = client.syncQueryAndCheckOutputJSONEachRow(sql).records
 
@@ -485,7 +518,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       plan(sized(slices), filters: _*)
 
     def plan(settings: PrimaryKeySplitSettings, filters: PushedFilter*): Either[Unsplit, Seq[PrimaryKeyRange]] =
-      PrimaryKeyRangePlanner.plan(spec, columns, filters, settings)
+      PrimaryKeyRangePlanner.plan(spec, columns, filters, settings, serverPassthroughSettings)
 
     // the planned ranges of a table that must be splittable
     def ranges(slices: Int, filters: PushedFilter*): Seq[PrimaryKeyRange] =
@@ -495,6 +528,9 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       plan(settings, filters: _*).fold(why => fail(s"Not split: $why"), identity)
 
     def serverTimeZone: String = records("SELECT serverTimezone() AS zone").head.get("zone").asText
+
+    // the table as planned for a read with these server passthrough settings
+    def withServerPassthroughSettings(settings: String): Table = copy(serverPassthroughSettings = Some(settings))
 
     def count(where: String): Long = records(s"SELECT count() AS c FROM `default`.`$name` WHERE $where")
       .head.get("c").asLong
@@ -534,6 +570,14 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
       password = clickhousePassword,
       options = Map("clickhouse_setting_session_timezone" -> timeZone).asJava
     )))(f)
+
+  // a settings profile holding `settings`, dropped after `f`
+  private def withSettingsProfile(settings: String)(f: String => Unit): Unit = withNodeClient() { client =>
+    val profile = s"pk_range_${UUID.randomUUID().toString.replace("-", "")}"
+    client.syncQueryAndCheckOutputJSONEachRow(s"CREATE SETTINGS PROFILE `$profile` SETTINGS $settings")
+    try f(profile)
+    finally client.syncQueryAndCheckOutputJSONEachRow(s"DROP SETTINGS PROFILE IF EXISTS `$profile`")
+  }
 
   /** Creates `default.<random name>` as `ddl`, fills it from `select` and drops it after `f`. */
   private def withTable(ddl: String, select: String)(f: Table => Unit): Unit = withNodeClient() { implicit client =>

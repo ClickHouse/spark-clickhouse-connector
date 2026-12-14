@@ -185,7 +185,7 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
       else runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$tbl`")
   }
 
-  test("a key expression is read in one task under a session time zone other than the server's") {
+  test("a table keyed by an expression is not split when the session time zone is not the server's") {
     // for a DateTime without a zone, toStartOfDay follows session_timezone in a task, while the index holds it in
     // the server's zone: read in key ranges, the rows near a cut would be read by no task
     val db = if (useSuiteLevelDatabase) testDatabaseName else "db_pk_split"
@@ -220,6 +220,40 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
     } finally
       if (useSuiteLevelDatabase) dropTableWithRetry(db, tbl)
       else runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$tbl`")
+  }
+
+  test("a table keyed by an expression is not split when a profile in the read settings sets another time zone") {
+    // Cloud replicas learn of a new settings profile with a delay
+    assume(!isCloud)
+    val db = "db_pk_split"
+    val tbl = s"tbl_pk_split_profile_tz_${System.nanoTime()}"
+    val profile = s"pk_split_tokyo_${System.nanoTime()}"
+    try {
+      runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+      runClickHouseSQL(
+        s"""CREATE TABLE `$db`.`$tbl` (ts DateTime, id UInt64) ENGINE = MergeTree()
+           |ORDER BY (toStartOfDay(ts), id) SETTINGS index_granularity = $granule
+           |""".stripMargin
+      )
+      runClickHouseSQL(
+        s"INSERT INTO `$db`.`$tbl` SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number " +
+          s"FROM numbers($rows)"
+      )
+      runClickHouseSQL(s"CREATE SETTINGS PROFILE `$profile` SETTINGS session_timezone = 'Asia/Tokyo'")
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "4") {
+        def df = spark.table(s"`$db`.`$tbl`")
+        // without the profile: four ranges of the key
+        assert(inputPartitions(df).length === 4)
+        // a task's query runs under the profile, and so does the cut query: one task, every row
+        withSQLConf(READ_SETTINGS_KEY -> s"profile='$profile'") {
+          assert(inputPartitions(df).map(_.filterExpr) === Seq(None))
+          checkAnswer(df.select("id"), (0 until rows).map(id => Row(id.toLong)))
+        }
+      }
+    } finally {
+      runClickHouseSQL(s"DROP SETTINGS PROFILE IF EXISTS `$profile`")
+      runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$tbl`")
+    }
   }
 
   test("ranges cut over parts whose keys overlap read every row once") {

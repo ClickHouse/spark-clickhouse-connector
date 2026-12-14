@@ -30,6 +30,7 @@ import com.clickhouse.spark.read.split.primarykey.{
 import com.clickhouse.spark.read.split.primarykey.PrimaryKeySplitSettings.{RowsPerTask, Tasks}
 import com.clickhouse.spark.spec.{DistributedEngineSpec, Nodes, TableSpec}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
+  READ_SETTINGS,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED
 }
@@ -44,6 +45,9 @@ private[read] class TaskSplitPlanner(
 ) extends ClickHouseHelper {
 
   private val queryTimeoutMs: Long = scanJob.readOptions.clientQueryTimeout
+
+  // the server settings the user set, passed through to every task's query; read as ClickHouseReader reads them
+  private val serverPassthroughSettings: Option[String] = conf.getConf(READ_SETTINGS)
 
   // read through its engine, a Distributed table shows neither its partitions nor a primary index
   private val readThroughDistributedEngine: Boolean =
@@ -103,12 +107,14 @@ private[read] class TaskSplitPlanner(
   // the key ranges of every split table, planned on its first node; a shard left with one task is not planned
   private def planPrimaryKeyRanges(read: PrimaryKeySplitSettings): Seq[TableKeyRanges] = {
     val tables = splitTables
-    val settings = PrimaryKeySplitSettings.perTable(read, tables.length)
+    val splitSettings = PrimaryKeySplitSettings.perTable(read, tables.length)
     tables.map { case SplitTable(table, nodes) =>
       val ranges =
-        if (settings == Tasks(1)) Left(LimitedToOneTask)
+        if (splitSettings == Tasks(1)) Left(LimitedToOneTask)
         else Utils.tryWithResource(NodeClient(nodes.nodes.head, queryTimeoutMs)) { implicit nodeClient: NodeClient =>
-          columnsOf(table).flatMap(PrimaryKeyRangePlanner.plan(table, _, scanJob.filters, settings))
+          columnsOf(table).flatMap(
+            PrimaryKeyRangePlanner.plan(table, _, scanJob.filters, splitSettings, serverPassthroughSettings)
+          )
         }
       TableKeyRanges(table, nodes, ranges)
     }

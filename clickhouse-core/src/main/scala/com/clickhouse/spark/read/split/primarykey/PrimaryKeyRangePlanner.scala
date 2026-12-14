@@ -36,28 +36,41 @@ object PrimaryKeyRangePlanner {
   private val SessionTimeZone = "_session_time_zone"
   private val ServerTimeZone = "_server_time_zone"
 
+  // the ClickHouse settings that set a session's time zone: the setting itself, or a settings profile holding it
+  private val TimeZoneSettings = Set("session_timezone", "profile")
+
   /**
    * Splits `table` into ranges of its primary key holding about the same number of rows, cut from the primary index
-   * without reading data: two at least, as many as `settings` size it to. Or why the table is read in one task: its
-   * rows fit one, or it can't be split by its primary key.
+   * without reading data: two at least, as many as `splitSettings` size it to. Or why the table is read in one task:
+   * its rows fit one, or it can't be split by its primary key.
    *
    * @param tableColumns
    *   every column with its ClickHouse type, telling key columns from key expressions, and the columns in an
    *   expression
    * @param pushedFilters
    *   the filters Spark pushed down; those on the primary key limit the cuts to the rows read
+   * @param serverPassthroughSettings
+   *   the ClickHouse server settings the user set for the read, passed through to every task's query as they are;
+   *   the cut query takes those that set the time zone
    */
   def plan(
     table: TableSpec,
     tableColumns: Map[String, String],
     pushedFilters: Seq[PushedFilter],
-    settings: PrimaryKeySplitSettings
+    splitSettings: PrimaryKeySplitSettings,
+    serverPassthroughSettings: Option[String]
   )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[PrimaryKeyRange]] =
     try
       for {
         splittablePrimaryKey <- getLongestSplittableKeyPrefix(table, tableColumns)
         primaryIndexConditions = getPushedFiltersOnPrimaryKey(splittablePrimaryKey, pushedFilters)
-        cutPoints <- getCutPoints(table, splittablePrimaryKey, primaryIndexConditions, settings)
+        cutPoints <- getCutPoints(
+          table,
+          splittablePrimaryKey,
+          primaryIndexConditions,
+          splitSettings,
+          serverPassthroughSettings
+        )
       } yield createPrimaryKeyRanges(splittablePrimaryKey, cutPoints)
     catch {
       case NonFatal(e) => Left(NotSplittable("planning the primary key ranges failed", Some(e)))
@@ -139,10 +152,13 @@ object PrimaryKeyRangePlanner {
     table: TableSpec,
     primaryKey: Seq[PrimaryKeyEntry],
     primaryIndexConditions: Seq[String],
-    settings: PrimaryKeySplitSettings
+    splitSettings: PrimaryKeySplitSettings,
+    serverPassthroughSettings: Option[String]
   )(implicit nodeClient: NodeClient): Either[Unsplit, Seq[Seq[String]]] = {
     val firstKeyOfEachSlice = nodeClient
-      .syncQueryAndCheckOutputJSONEachRow(cutsQuery(table, primaryKey, primaryIndexConditions, settings))
+      .syncQueryAndCheckOutputJSONEachRow(
+        cutsQuery(table, primaryKey, primaryIndexConditions, splitSettings, serverPassthroughSettings)
+      )
       .records.toList
     val cutPoints = firstKeyOfEachSlice
       // the index returns plain text; a task's filter needs each value quoted as its type requires
@@ -152,7 +168,7 @@ object PrimaryKeyRangePlanner {
       .drop(1)
       // a cut point is pasted into the query of two tasks, so a very long value would bloat those queries
       .filterNot(isTooLong)
-    // one slice at most: a single granule, or no more rows than the settings give a task
+    // one slice at most: a single granule, or no more rows than the split settings give a task
     if (firstKeyOfEachSlice.length <= 1) Left(FitsOneTask)
     else
       for {
@@ -192,21 +208,25 @@ object PrimaryKeyRangePlanner {
    * Orders the granules the conditions keep by the key they start at and returns the key of the first granule in each
    * `1/slices` of their rows, each value under its entry's name, so ranges cut there hold about as many rows each and
    * none less than a granule. `slices` is the tasks set, or one per `rowsPerTask` of those rows. Every row also tells
-   * the session's time zone and the server's.
+   * the session's time zone and the server's: the query takes those of `serverPassthroughSettings` that set the time
+   * zone, so its session's is that of a task's query. The others stay off it, as some would fail it or cut it short.
    */
   private[primarykey] def cutsQuery(
     table: TableSpec,
     primaryKey: Seq[PrimaryKeyEntry],
     primaryIndexConditions: Seq[String],
-    settings: PrimaryKeySplitSettings
+    splitSettings: PrimaryKeySplitSettings,
+    serverPassthroughSettings: Option[String]
   ): String = {
     val identifiers = primaryKey.map(_.identifier).mkString(", ")
     val values = primaryKey.map(entry => s"${entry.keyType.read(entry.identifier)} AS ${entry.identifier}")
     val rows = "sum(rows_in_granule) OVER ()"
-    val slices = settings match {
+    val slices = splitSettings match {
       case Tasks(tasks) => tasks.toString
       case RowsPerTask(rowsPerTask) => s"toUInt64(ceil($rows / $rowsPerTask))"
     }
+    val timeZoneSettings = serverPassthroughSettings.toSeq.flatMap(SqlText.assignmentsOf(TimeZoneSettings, _))
+    val settingsClause = if (timeZoneSettings.isEmpty) "" else timeZoneSettings.mkString("SETTINGS ", ", ", "\n")
     s"""SELECT ${values.mkString(", ")}, timezone() AS $SessionTimeZone, serverTimezone() AS $ServerTimeZone
        |FROM (
        |  SELECT $identifiers,
@@ -218,6 +238,6 @@ object PrimaryKeyRangePlanner {
        |)
        |ORDER BY _rows_before
        |LIMIT 1 BY _slice
-       |""".stripMargin
+       |$settingsClause""".stripMargin
   }
 }

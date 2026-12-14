@@ -365,7 +365,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       PushedFilter.Compare("value", PushedFilter.Op.Gt, "1"),
       PushedFilter.Other("`tenant` = `value`", Set("tenant", "value"))
     )
-    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings) ===
+    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings, None) ===
       """SELECT hex(`tenant`) AS `tenant`, toString(`ts`, 'UTC') AS `ts`, timezone() AS _session_time_zone, serverTimezone() AS _server_time_zone
         |FROM (
         |  SELECT `tenant`, `ts`,
@@ -379,7 +379,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
         |LIMIT 1 BY _slice
         |""".stripMargin)
     // a number of tasks slices by that number, whatever the rows
-    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), Tasks(4)).contains(
+    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), Tasks(4), None).contains(
       "intDiv(_rows_before * 4, sum(rows_in_granule) OVER ()) AS _slice"
     ))
   }
@@ -396,7 +396,7 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
       PushedFilter.Compare("id", PushedFilter.Op.Gt, "5"),
       PushedFilter.Other("`ts` IS NOT NULL", Set("ts"))
     )
-    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings) ===
+    assert(cutsQuery(tableSpec, key, getPushedFiltersOnPrimaryKey(key, filters), settings, None) ===
       """SELECT toString(`toStartOfHour(ts)`, 'UTC') AS `toStartOfHour(ts)`, toString(`id`) AS `id`, timezone() AS _session_time_zone, serverTimezone() AS _server_time_zone
         |FROM (
         |  SELECT `toStartOfHour(ts)`, `id`,
@@ -409,6 +409,18 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
         |ORDER BY _rows_before
         |LIMIT 1 BY _slice
         |""".stripMargin)
+  }
+
+  test("the cut query takes the server passthrough settings that set the time zone, and no others") {
+    def settingsClause(serverPassthroughSettings: String): String =
+      cutsQuery(tableSpec, Seq(ColumnEntry("id", IntegerKey)), Nil, Tasks(4), Some(serverPassthroughSettings))
+        .split("LIMIT 1 BY _slice\n", -1).last
+    assert(settingsClause("final=1, session_timezone = 'Asia/Tokyo', max_result_rows=1") ===
+      "SETTINGS session_timezone = 'Asia/Tokyo'\n")
+    // a settings profile can hold the time zone; the order is kept, as a later assignment wins
+    assert(settingsClause("profile='reader', log_comment='x, profile=y', session_timezone='UTC'") ===
+      "SETTINGS profile='reader', session_timezone='UTC'\n")
+    assert(settingsClause("final=1, max_execution_time=5") === "")
   }
 
   private val settings = RowsPerTask(4000000)
