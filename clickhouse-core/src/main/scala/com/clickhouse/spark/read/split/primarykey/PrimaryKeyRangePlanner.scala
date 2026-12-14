@@ -99,7 +99,32 @@ object PrimaryKeyRangePlanner {
               name
           )
       }
+      _ <- checkKeyOrder(table, primaryKey)
     } yield primaryKey
+
+  // in case ClickHouse stops listing the key columns of `mergeTreeIndex` in primary key order
+  private def checkKeyOrder(table: TableSpec, splitKey: Seq[PrimaryKeyEntry])(implicit
+    nodeClient: NodeClient
+  ): Either[NotSplittable, Unit] = {
+    val keyNames = nodeClient
+      .syncQueryAndCheckOutputJSONEachRow(
+        s"DESCRIBE (SELECT ${table.primary_key} " +
+          s"FROM ${SqlText.quoteIdentifier(table.database)}.${SqlText.quoteIdentifier(table.name)})"
+      )
+      .records.toList.map(_.get("name").asText)
+    check(
+      followsKeyOrder(splitKey, keyNames),
+      s"mergeTreeIndex lists the primary key as ${splitKey.map(_.name).mkString(", ")}, " +
+        s"not in key order: ${keyNames.mkString(", ")}"
+    )
+  }
+
+  /**
+   * Whether the split key starts the primary key, in its order. `keyNames` are the primary key's entries as
+   * ClickHouse names them in a SELECT, which is how `mergeTreeIndex` names them too.
+   */
+  private[primarykey] def followsKeyOrder(splitKey: Seq[PrimaryKeyEntry], keyNames: Seq[String]): Boolean =
+    keyNames.take(splitKey.length) == splitKey.map(_.name)
 
   // a step of the plan: passes when `holds`, else ends it with why the table can't be split
   private def check(holds: Boolean, whyNot: String): Either[NotSplittable, Unit] =
@@ -127,7 +152,7 @@ object PrimaryKeyRangePlanner {
     tableColumns: Map[String, String]
   ): Either[NotCutOn, Seq[PrimaryKeyEntry]] = {
     // mergeTreeIndex lists the key columns in primary key order: verified in ClickHouse's source for every release
-    // from 24.2 to 26.11, and checked by PrimaryKeyRangePlanSuite
+    // from 24.2 to 26.11, checked by PrimaryKeyRangePlanSuite, and checked on every plan by checkKeyOrder
     val entries = indexColumns.map { case (name, chType) => PrimaryKeyEntry.of(name, chType, tableColumns) }
     entries.headOption match {
       case Some(Left(whyNot)) => Left(whyNot)

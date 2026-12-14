@@ -34,6 +34,8 @@ private[primarykey] object SqlText {
 
   def quote(value: String): String = s"'${value.replace("\\", "\\\\").replace("'", "\\'")}'"
 
+  def quoteIdentifier(name: String): String = s"`${name.replace("\\", "\\\\").replace("`", "\\`")}`"
+
   def unquote(identifier: String): String =
     if (identifier.length > 1 && identifier.startsWith("`") && identifier.endsWith("`"))
       identifier.substring(1, identifier.length - 1)

@@ -18,6 +18,7 @@ import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.split.primarykey.PrimaryKeyType._
 import com.clickhouse.spark.read.split.primarykey.PrimaryKeyRangePlanner.{
   cutsQuery,
+  followsKeyOrder,
   getPushedFiltersOnPrimaryKey,
   splittableKeyPrefix
 }
@@ -247,6 +248,18 @@ class PrimaryKeyRangeSuite extends AnyFunSuite {
     assert(splittableKeyPrefix(Seq("x" -> "UInt32", "id" -> "UInt64"), nullable) === Left(NameNotRebuilt("x")))
     // the type is looked at first
     assert(splittableKeyPrefix(Seq("array(id, id)" -> "Array(UInt64)"), columns) === Left(UnsupportedType))
+  }
+
+  test("a split key out of primary key order is caught, should ClickHouse stop listing mergeTreeIndex in key order") {
+    // a guard only: every ClickHouse release from 24.2 lists the key columns of mergeTreeIndex in key order
+    val tenant = ColumnEntry("tenant", BytesKey)
+    val hour = MonotonicEntry("toStartOfHour(ts)", "toStartOfHour(`ts`)", DateTimeKey(None), hourOfTs)
+    val key = Seq("tenant", "toStartOfHour(ts)", "tuple(a, b)")
+    assert(followsKeyOrder(Seq(tenant, hour), key))
+    assert(followsKeyOrder(Seq(tenant), key))
+    assert(!followsKeyOrder(Seq(hour, tenant), key))
+    assert(!followsKeyOrder(Seq(hour), key))
+    assert(!followsKeyOrder(Seq(tenant, hour), Seq("tenant")))
   }
 
   test("an expression is written as the call its index name rebuilds to, the index naming it unquoted") {
