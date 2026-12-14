@@ -36,6 +36,9 @@ object PrimaryKeyRangePlanner {
   private val SessionTimeZone = "_session_time_zone"
   private val ServerTimeZone = "_server_time_zone"
 
+  // a key column named as a column of `mergeTreeIndex` or of the cut query would clash with it
+  private val ReservedNames = IndexColumns ++ Set("_rows_before", "_slice", SessionTimeZone, ServerTimeZone)
+
   // the ClickHouse settings that set a session's time zone: the setting itself, or a settings profile holding it
   private val TimeZoneSettings = Set("session_timezone", "profile")
 
@@ -87,6 +90,12 @@ object PrimaryKeyRangePlanner {
     for {
       _ <- check(table.engine.endsWith("MergeTree"), s"the ${table.engine} engine has no primary index")
       _ <- check(table.primary_key.nonEmpty, "the table has no primary key")
+      keyNames = describeKey(table)
+      clashing = keyNames.filter(ReservedNames)
+      _ <- check(
+        clashing.isEmpty,
+        s"the primary key has a column named as one the cut query uses: ${clashing.mkString(", ")}"
+      )
       indexColumns <- describeIndex(table).toRight(NotSplittable("reading the primary index needs ClickHouse 24.2+"))
       primaryKey <- splittableKeyPrefix(indexColumns, tableColumns).left.map {
         case UnsupportedType =>
@@ -99,25 +108,22 @@ object PrimaryKeyRangePlanner {
               name
           )
       }
-      _ <- checkKeyOrder(table, primaryKey)
+      // in case ClickHouse stops listing the key columns of `mergeTreeIndex` in primary key order
+      _ <- check(
+        followsKeyOrder(primaryKey, keyNames),
+        s"mergeTreeIndex lists the primary key as ${primaryKey.map(_.name).mkString(", ")}, " +
+          s"not in key order: ${keyNames.mkString(", ")}"
+      )
     } yield primaryKey
 
-  // in case ClickHouse stops listing the key columns of `mergeTreeIndex` in primary key order
-  private def checkKeyOrder(table: TableSpec, splitKey: Seq[PrimaryKeyEntry])(implicit
-    nodeClient: NodeClient
-  ): Either[NotSplittable, Unit] = {
-    val keyNames = nodeClient
+  // the primary key's entries in key order, as ClickHouse names them in a SELECT, and so in `mergeTreeIndex`
+  private def describeKey(table: TableSpec)(implicit nodeClient: NodeClient): Seq[String] =
+    nodeClient
       .syncQueryAndCheckOutputJSONEachRow(
         s"DESCRIBE (SELECT ${table.primary_key} " +
           s"FROM ${SqlText.quoteIdentifier(table.database)}.${SqlText.quoteIdentifier(table.name)})"
       )
       .records.toList.map(_.get("name").asText)
-    check(
-      followsKeyOrder(splitKey, keyNames),
-      s"mergeTreeIndex lists the primary key as ${splitKey.map(_.name).mkString(", ")}, " +
-        s"not in key order: ${keyNames.mkString(", ")}"
-    )
-  }
 
   /**
    * Whether the split key starts the primary key, in its order. `keyNames` are the primary key's entries as
@@ -152,7 +158,7 @@ object PrimaryKeyRangePlanner {
     tableColumns: Map[String, String]
   ): Either[NotCutOn, Seq[PrimaryKeyEntry]] = {
     // mergeTreeIndex lists the key columns in primary key order: verified in ClickHouse's source for every release
-    // from 24.2 to 26.11, checked by PrimaryKeyRangePlanSuite, and checked on every plan by checkKeyOrder
+    // from 24.2 to 26.11, checked by PrimaryKeyRangePlanSuite, and checked on every plan
     val entries = indexColumns.map { case (name, chType) => PrimaryKeyEntry.of(name, chType, tableColumns) }
     entries.headOption match {
       case Some(Left(whyNot)) => Left(whyNot)

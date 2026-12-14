@@ -473,6 +473,28 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     }
   }
 
+  test("a key column named as a column of mergeTreeIndex or the cut query leaves the table unsplit, saying why") {
+    Seq(
+      "part_name",
+      "mark_number",
+      "rows_in_granule",
+      "_rows_before",
+      "_slice",
+      "_session_time_zone",
+      "_server_time_zone"
+    ).foreach { name =>
+      withTable(
+        mergeTree(s"(id UInt64, `$name` UInt64)", s"ORDER BY (id, `$name`)"),
+        s"SELECT number, number FROM numbers($rows)"
+      ) { table =>
+        assert(
+          table.plan(4) === Left(NotSplittable(s"the primary key has a column named as one the cut query uses: $name")),
+          name
+        )
+      }
+    }
+  }
+
   private case class Table(name: String, serverPassthroughSettings: Option[String] = None)(implicit
     client: NodeClient
   ) {
