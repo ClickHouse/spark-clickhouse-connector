@@ -43,6 +43,7 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   SPLIT_STRATEGY_NONE
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
+import com.clickhouse.spark.read.split.primarykey.NotSplittable
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.time.{LocalDateTime, ZoneId}
@@ -109,6 +110,22 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     // a Distributed table without convertLocal
     assert(split(scanJob()) === throughEngine(DistributedIndex))
     assert(split(scanJob(strategy = SPLIT_STRATEGY_BY_PARTITION)) === throughEngine(DistributedPartitions))
+  }
+
+  test("a Distributed table whose shards or local table can't be resolved is read in one task, not failed") {
+    Seq(
+      scanJob(shards = 2).copy(cluster = None),
+      scanJob(shards = 2).copy(localTableSpec = None),
+      scanJob(shards = 2).copy(cluster = Some(ClusterSpec("single", Array.empty))),
+      scanJob(shards = 2).copy(cluster = Some(ClusterSpec("single", Array(ShardSpec(1, 1, Array.empty)))))
+    ).foreach { job =>
+      batchScan(job).taskSplit match {
+        case OneTask(NoKeyRanges(NotSplittable(reason, Some(_))), table, node) =>
+          assert(reason === "planning the primary key ranges failed")
+          assert((table, node) === (tableSpec(), catalogNode))
+        case other => fail(s"Not one task through the engine: $other")
+      }
+    }
   }
 
   test("the WHERE clause joins the task's filter and the pushed filters, and is left out without any") {

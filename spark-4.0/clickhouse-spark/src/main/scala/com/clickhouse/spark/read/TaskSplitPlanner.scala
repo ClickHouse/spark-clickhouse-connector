@@ -68,7 +68,17 @@ private[read] class TaskSplitPlanner(
     val settings = primaryKeySplitSettings
     if (settings == Tasks(1)) wholeTableTask(TasksOne)
     else if (readThroughDistributedEngine) wholeTableTask(DistributedIndex)
-    else TaskSplit.byPrimaryKey(planPrimaryKeyRanges(settings))
+    else
+      // the shards and their nodes are looked up here, outside the planner's own catch
+      try TaskSplit.byPrimaryKey(planPrimaryKeyRanges(settings))
+      catch {
+        case NonFatal(e) =>
+          OneTask(
+            NoKeyRanges(NotSplittable("planning the primary key ranges failed", Some(e))),
+            scanJob.tableSpec,
+            scanJob.node
+          )
+      }
   }
 
   // the table as it is, a Distributed table through its engine
