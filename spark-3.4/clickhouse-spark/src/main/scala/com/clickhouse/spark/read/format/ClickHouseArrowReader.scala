@@ -16,11 +16,13 @@ package com.clickhouse.spark.read.format
 
 import com.clickhouse.client.api.ClientConfigProperties
 import com.clickhouse.spark.exception.CHClientException
-import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHousePartitionReader, ScanJobDescription}
+import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseScanQuery, ScanJobDescription}
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.vector.VectorSchemaRoot
 import org.apache.arrow.vector.ipc.ArrowStreamReader
 import org.apache.spark.sql.clickhouse.SparkUtils
+import org.apache.spark.sql.connector.metric.CustomTaskMetric
+import org.apache.spark.sql.connector.read.PartitionReader
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarBatch}
 
@@ -38,14 +40,18 @@ import java.util
 class ClickHouseArrowReader(
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
-) extends ClickHousePartitionReader[ColumnarBatch](scanJob, part) {
+) extends PartitionReader[ColumnarBatch] {
 
-  override val format: String = "ArrowStream"
+  val query: ClickHouseScanQuery =
+    new ClickHouseScanQuery(
+      scanJob,
+      part,
+      "ArrowStream",
+      ClickHouseArrowReader.settings,
+      ClickHouseArrowReader.selectItem
+    )
 
-  override protected def formatSettings: Map[String, String] = ClickHouseArrowReader.settings
-
-  override protected def selectItem(field: StructField): String =
-    ClickHouseArrowReader.selectItem(super.selectItem(field), field)
+  private val readSchema: StructType = scanJob.readSchema
 
   private val allocator: BufferAllocator = SparkUtils.spawnArrowAllocator("reader for ClickHouse")
 
@@ -56,7 +62,7 @@ class ClickHouseArrowReader(
 
   override def next(): Boolean = {
     val opened = stream.getOrElse {
-      val arrowStream = new ClickHouseArrowStream(resp.getInputStream, allocator)
+      val arrowStream = new ClickHouseArrowStream(query.resp.getInputStream, allocator)
       stream = Some(arrowStream)
       arrowStream
     }
@@ -66,6 +72,8 @@ class ClickHouseArrowReader(
   }
 
   override def get: ColumnarBatch = batch
+
+  override def currentMetricsValues: Array[CustomTaskMetric] = query.metrics
 
   private def columnarBatch(root: VectorSchemaRoot): ColumnarBatch = {
     val vectors = root.getFieldVectors
@@ -87,7 +95,7 @@ class ClickHouseArrowReader(
     try stream.foreach(_.close())
     finally
       try allocator.close()
-      finally super.close()
+      finally query.close()
 }
 
 /**
