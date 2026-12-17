@@ -180,7 +180,7 @@ object ClickHouseSQLConf {
 
   val READ_FORMAT: ConfigEntry[String] =
     buildConf("spark.clickhouse.read.format")
-      .doc("Serialize format for reading. Supported formats: json, binary")
+      .doc("Serialize format for reading. Supported formats: json, binary, arrow")
       .version("0.6.0")
       .stringConf
       .transform(_.toLowerCase)

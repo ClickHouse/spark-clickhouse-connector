@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Arrow read format ([#568](https://github.com/ClickHouse/spark-clickhouse-connector/issues/568)). `spark.clickhouse.read.format=arrow` reads ClickHouse `ArrowStream` and hands Spark column batches over the Arrow vectors, instead of decoding row by row. It is opt-in: the default stays `json`. It reads the same column types as the other formats; values Arrow cannot carry as their Spark type (Enum, UUID, IPv4, IPv6, Int128/UInt128/Int256/UInt256, JSON, Variant) are converted to text or Decimal by ClickHouse in the query. Unlike the other formats, a FixedString read as string (`spark.clickhouse.read.fixedStringAs=string`) loses its trailing zero bytes, a 128- or 256-bit integer of more than 38 digits fails the query, and `output_format_arrow_low_cardinality_as_dictionary=1` in `spark.clickhouse.read.settings` is rejected. Applies to all Spark profiles (3.3/3.4/3.5/4.0/4.1/4.2).
+
 ### Changed
 - Bumped commons-codec to 1.23.0 (CVE-2026-119078) and commons-lang3 to 3.18.0 (CVE-2025-48924). The runtime jars bundle commons-codec unrelocated, so Spark's own copy still takes precedence unless `userClassPathFirst` is set; commons-lang3 is not bundled (Spark provides it) ([#628](https://github.com/ClickHouse/spark-clickhouse-connector/pull/628)). Applies to all Spark profiles (3.3/3.4/3.5/4.0/4.1/4.2).
 
