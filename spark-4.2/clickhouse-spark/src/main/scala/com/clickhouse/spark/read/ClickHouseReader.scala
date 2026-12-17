@@ -14,8 +14,7 @@
 
 package com.clickhouse.spark.read
 
-import com.clickhouse.spark.{ClickHouseHelper, Logging, TaskMetric}
-import com.clickhouse.spark.client.{NodeClient, NodesClient}
+import com.clickhouse.spark.{ClickHouseHelper, Logging}
 import com.clickhouse.data.ClickHouseCompression
 import com.clickhouse.spark.format.StreamOutput
 import org.apache.spark.sql.catalyst.{InternalRow, SQLConfHelper}
@@ -23,74 +22,30 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 import org.apache.spark.sql.connector.metric.CustomTaskMetric
 import org.apache.spark.sql.connector.read.PartitionReader
 import org.apache.spark.sql.types._
-import com.clickhouse.spark.Metrics.{BLOCKS_READ, BYTES_READ}
 import com.clickhouse.client.api.query.QueryResponse
 
-/** The query of one input partition and its response, shared by the row readers and the columnar reader. */
-abstract class ClickHousePartitionReader[T](
+abstract class ClickHouseReader[Record](
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
-) extends PartitionReader[T]
+) extends PartitionReader[InternalRow]
     with ClickHouseHelper
     with SQLConfHelper
     with Logging {
 
   val readDistributedUseClusterNodes: Boolean = conf.getConf(READ_DISTRIBUTED_USE_CLUSTER_NODES)
   val readDistributedConvertLocal: Boolean = conf.getConf(READ_DISTRIBUTED_CONVERT_LOCAL)
-  private val readSettings: Option[String] = conf.getConf(READ_SETTINGS)
 
   val database: String = part.table.database
   val table: String = part.table.name
   val readSchema: StructType = scanJob.readSchema
 
-  private lazy val nodesClient = NodesClient(part.candidateNodes, scanJob.readOptions.clientQueryTimeout)
-
-  def nodeClient: NodeClient = nodesClient.node
-
-  /** A column of the SELECT: its name, or the pushed-down expression it is named after. */
-  protected def selectItem(field: StructField): String =
-    if (scanJob.groupByClause.isDefined) field.name else s"`${field.name}`"
-
-  lazy val scanQuery: String = {
-    val selectItems =
-      if (readSchema.isEmpty) {
-        "1" // for case like COUNT(*) which prunes all columns
-      } else {
-        readSchema.map(selectItem).mkString(", ")
-      }
-    s"""SELECT $selectItems
-       |FROM `$database`.`$table`
-       |${scanJob.whereClause(part.filterExpr)}
-       |${scanJob.groupByClause.getOrElse("")}
-       |${scanJob.orderByClause.getOrElse("")}
-       |${scanJob.limit.map(n => s"LIMIT $n").getOrElse("")}
-       |${readSettings.map(settings => s"SETTINGS $settings").getOrElse("")}
-       |""".stripMargin
-  }
-
   def format: String
 
-  /** The ClickHouse settings the format is read with. */
-  protected def formatSettings: Map[String, String] = Map.empty
+  lazy val query: ClickHouseScanQuery = new ClickHouseScanQuery(scanJob, part, format)
 
-  lazy val resp: QueryResponse = nodeClient.queryAndCheck(scanQuery, format, formatSettings)
+  lazy val resp: QueryResponse = query.resp
 
-  def totalBlocksRead: Long = 0L // resp.getSummary.getStatistics.getBlocks
-
-  def totalBytesRead: Long = resp.getReadBytes // resp.getSummary.getReadBytes
-
-  override def currentMetricsValues: Array[CustomTaskMetric] = Array(
-    TaskMetric(BLOCKS_READ, totalBlocksRead),
-    TaskMetric(BYTES_READ, totalBytesRead)
-  )
-
-  override def close(): Unit = nodesClient.close()
-}
-
-abstract class ClickHouseReader[Record](
-  scanJob: ScanJobDescription,
-  part: ClickHouseInputPartition
-) extends ClickHousePartitionReader[InternalRow](scanJob, part) {
+  override def currentMetricsValues: Array[CustomTaskMetric] = query.metrics
 
   def streamOutput: Iterator[Record]
 
@@ -105,4 +60,6 @@ abstract class ClickHouseReader[Record](
   override def get: InternalRow = decode(currentRecord)
 
   def decode(record: Record): InternalRow
+
+  override def close(): Unit = query.close()
 }
