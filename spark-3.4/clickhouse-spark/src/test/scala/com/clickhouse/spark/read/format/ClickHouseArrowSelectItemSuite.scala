@@ -20,8 +20,8 @@ import org.scalatest.funsuite.AnyFunSuite
 
 class ClickHouseArrowSelectItemSuite extends AnyFunSuite {
 
-  private def select(dataType: DataType, nullable: Boolean = false): String =
-    ClickHouseArrowReader.selectItem("`c`", StructField("c", dataType, nullable))
+  private def select(dataType: DataType, nullable: Boolean = false, columns: Set[String] = Set("c")): String =
+    ClickHouseArrowReader.selectItem(columns)("`c`", StructField("c", dataType, nullable))
 
   test("values Arrow carries as their Spark type are selected as they are stored") {
     Seq(
@@ -66,6 +66,16 @@ class ClickHouseArrowSelectItemSuite extends AnyFunSuite {
     assert(select(tuples) ===
       "arrayMap(x0 -> tuple(toString(tupleElement(x0, 1)), " +
       "mapApply((k1, v1) -> (toString(k1), v1), tupleElement(x0, 2))), `c`)")
+  }
+
+  // ClickHouse's old analyzer mixes up a lambda parameter and a selected column of the same name
+  test("no lambda parameter is named as a selected column") {
+    val columns = Set("c", "x0", "k1", "v0")
+    assert(select(ArrayType(StringType), columns = columns) === "arrayMap(x1 -> toString(x1), `c`)")
+    assert(select(ArrayType(ArrayType(StringType)), columns = columns) ===
+      "arrayMap(x1 -> arrayMap(x2 -> toString(x2), x1), `c`)")
+    assert(select(MapType(StringType, ArrayType(StringType)), columns = columns) ===
+      "mapApply((k2, v2) -> (toString(k2), arrayMap(x3 -> toString(x3), v2)), `c`)")
   }
 
   test("a nullable tuple is selected as it is, and rejected when its fields need a conversion") {
