@@ -48,7 +48,7 @@ class ClickHouseArrowReader(
       part,
       "ArrowStream",
       ClickHouseArrowReader.settings,
-      ClickHouseArrowReader.selectItem
+      ClickHouseArrowReader.selectItem(scanJob.readSchema.fieldNames.toSet)
     )
 
   private val readSchema: StructType = scanJob.readSchema
@@ -195,14 +195,23 @@ object ClickHouseArrowReader {
   private val WideInteger = DecimalType(38, 0)
 
   /**
-   * How the query selects `item`, read as `field`. ClickHouse converts the values Arrow cannot carry as their Spark
-   * type; every other value is sent as it is stored.
+   * How the query selects `item`, read as `field`, among the `columns` it selects. ClickHouse converts the values
+   * Arrow cannot carry as their Spark type; every other value is sent as it is stored.
    */
-  def selectItem(item: String, field: StructField): String =
-    converted(item, field.dataType, field.nullable, depth = 0).getOrElse(item)
+  def selectItem(columns: Set[String])(item: String, field: StructField): String =
+    converted(item, field.dataType, field.nullable, depth = 0, columns).getOrElse(item)
 
-  /** `value` converted for Arrow, or None when it is sent as it is. `depth` numbers the lambda parameters. */
-  private def converted(value: String, dataType: DataType, nullable: Boolean, depth: Int): Option[String] =
+  /**
+   * `value` converted for Arrow, or None when it is sent as it is. Lambda parameters are numbered from `depth` on,
+   * and none is named as one of `columns`.
+   */
+  private def converted(
+    value: String,
+    dataType: DataType,
+    nullable: Boolean,
+    depth: Int,
+    columns: Set[String]
+  ): Option[String] =
     dataType match {
       // Enum, UUID, IPv4, IPv6 and JSON read as string; a String stays as it is
       case StringType => Some(s"toString($value)")
@@ -212,13 +221,15 @@ object ClickHouseArrowReader {
       // Nothing, which ClickHouse 26.3 and older cannot write to Arrow
       case NullType => Some(s"CAST($value AS Nullable(UInt8))")
       case ArrayType(elementType, containsNull) =>
-        val element = s"x$depth"
-        converted(element, elementType, containsNull, depth + 1)
+        val number = parameterNumber(depth, columns, "x")
+        val element = s"x$number"
+        converted(element, elementType, containsNull, number + 1, columns)
           .map(convertedElement => s"arrayMap($element -> $convertedElement, $value)")
       case MapType(keyType, valueType, valueContainsNull) =>
-        val (key, mapValue) = (s"k$depth", s"v$depth")
-        val convertedKey = converted(key, keyType, nullable = false, depth + 1)
-        val convertedValue = converted(mapValue, valueType, valueContainsNull, depth + 1)
+        val number = parameterNumber(depth, columns, "k", "v")
+        val (key, mapValue) = (s"k$number", s"v$number")
+        val convertedKey = converted(key, keyType, nullable = false, number + 1, columns)
+        val convertedValue = converted(mapValue, valueType, valueContainsNull, number + 1, columns)
         if (convertedKey.isEmpty && convertedValue.isEmpty) None
         else {
           Some(s"mapApply(($key, $mapValue) -> " +
@@ -227,7 +238,7 @@ object ClickHouseArrowReader {
       case struct: StructType =>
         val elements = struct.fields.indices.map(ordinal => s"tupleElement($value, ${ordinal + 1})")
         val convertedElements = struct.fields.zip(elements).map { case (field, element) =>
-          converted(element, field.dataType, field.nullable, depth)
+          converted(element, field.dataType, field.nullable, depth, columns)
         }
         if (convertedElements.forall(_.isEmpty)) None
         else if (nullable) {
@@ -243,4 +254,8 @@ object ClickHouseArrowReader {
         }
       case _ => None
     }
+
+  // ClickHouse's old analyzer mixes up a lambda parameter and a selected column of the same name
+  private def parameterNumber(depth: Int, columns: Set[String], prefixes: String*): Int =
+    Iterator.from(depth).find(number => !prefixes.exists(prefix => columns.contains(s"$prefix$number"))).get
 }
