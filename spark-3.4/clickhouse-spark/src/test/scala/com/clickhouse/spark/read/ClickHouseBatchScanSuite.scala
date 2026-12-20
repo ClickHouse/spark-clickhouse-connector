@@ -15,6 +15,7 @@
 package com.clickhouse.spark.read
 
 import com.clickhouse.spark.Log4j2CaptureHelper
+import com.clickhouse.spark.read.format.ClickHouseJsonReader
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.func.StaticFunctionRegistry
 import com.clickhouse.spark.ClickHouseTable
@@ -33,9 +34,11 @@ import com.clickhouse.spark.spec.{
 }
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
-  READ_DISTRIBUTED_USE_CLUSTER_NODES
+  READ_DISTRIBUTED_USE_CLUSTER_NODES,
+  READ_FORMAT
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
+import org.apache.spark.sql.internal.SQLConf
 import org.scalatest.concurrent.TimeLimits
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.time.SpanSugar._
@@ -51,6 +54,25 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper with
     assert(partitions.length === 1)
     assert(warnings.exists(_.contains("Reading db.dist as a single partition")))
     assert(partitions.head.partFilterExpr === "1=1")
+  }
+
+  // Spark runs a DataFrame's plan again as it is, also after spark.clickhouse.read.format changed
+  test("a scan reads in the format it was built with") {
+    def under[T](format: String)(run: => T): T = {
+      val conf = new SQLConf
+      conf.setConfString(READ_FORMAT.key, format)
+      SQLConf.withExistingConf(conf)(run)
+    }
+    val rows = under("json")(new ClickHouseBatchScan(scanJob(), UserAnalyticsFactory.createCapture()))
+    val batches = under("arrow")(new ClickHouseBatchScan(scanJob(), UserAnalyticsFactory.createCapture()))
+    under("arrow") {
+      val partition = rows.inputPartitions.head
+      assert(!rows.supportColumnarReads(partition))
+      val reader = rows.createReader(partition)
+      try assert(reader.isInstanceOf[ClickHouseJsonReader])
+      finally reader.close()
+    }
+    under("json")(assert(batches.supportColumnarReads(batches.inputPartitions.head)))
   }
 
   private val node = NodeSpec("127.0.0.1")
