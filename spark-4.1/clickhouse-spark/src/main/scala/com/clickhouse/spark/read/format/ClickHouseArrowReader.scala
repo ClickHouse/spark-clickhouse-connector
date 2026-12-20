@@ -112,19 +112,24 @@ class ClickHouseArrowStream(response: InputStream, allocator: BufferAllocator) e
   private val in = new PushbackInputStream(response, CONTINUATION.length)
   private val reader = new ArrowStreamReader(in, allocator)
   private var schemaRead = false
+  // Spark 3.3 asks for a batch again after the end
+  private var endOfStreamRead = false
 
   /** The vectors of the batch that loadNextBatch loaded last. */
   def root: VectorSchemaRoot = reader.getVectorSchemaRoot
 
-  def loadNextBatch(): Boolean = {
-    if (!schemaRead) {
+  def loadNextBatch(): Boolean =
+    if (endOfStreamRead) false
+    else {
+      if (!schemaRead) {
+        expectMessage()
+        reader.getVectorSchemaRoot
+        schemaRead = true
+      }
       expectMessage()
-      reader.getVectorSchemaRoot
-      schemaRead = true
+      endOfStreamRead = !reader.loadNextBatch()
+      !endOfStreamRead
     }
-    expectMessage()
-    reader.loadNextBatch()
-  }
 
   private def expectMessage(): Unit = {
     val start = new Array[Byte](CONTINUATION.length)
