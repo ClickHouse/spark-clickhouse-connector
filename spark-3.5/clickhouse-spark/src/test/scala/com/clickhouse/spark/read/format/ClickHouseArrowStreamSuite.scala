@@ -22,6 +22,7 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException, InputStream}
+import java.nio.channels.ClosedByInterruptException
 import java.nio.charset.StandardCharsets.UTF_8
 
 class ClickHouseArrowStreamSuite extends AnyFunSuite with BeforeAndAfterAll {
@@ -69,6 +70,12 @@ class ClickHouseArrowStreamSuite extends AnyFunSuite with BeforeAndAfterAll {
     override def read(): Int = if (in.available > 0) in.read() else throw end
     override def read(buffer: Array[Byte], offset: Int, length: Int): Int =
       if (in.available >= length) in.read(buffer, offset, length) else throw end
+  }
+
+  /** A complete response that tells whether it was closed. */
+  private class Response extends ByteArrayInputStream(arrowStream) {
+    var closed = false
+    override def close(): Unit = closed = true
   }
 
   private def withStream(response: InputStream)(check: ClickHouseArrowStream => Unit): Unit = {
@@ -137,5 +144,23 @@ class ClickHouseArrowStreamSuite extends AnyFunSuite with BeforeAndAfterAll {
     withStream(new ByteArrayInputStream(Array.empty[Byte])) { stream =>
       intercept[CHClientException](nextBatch(stream))
     }
+  }
+
+  // closing the response of a read that stops early would first read the rest of it
+  test("close leaves the response open") {
+    val response = new Response
+    withStream(response)(stream => assert(nextBatch(stream) === Some(Seq(1, 2, 3))))
+    assert(!response.closed)
+  }
+
+  // Arrow reads through a channel that closes its input when the thread is interrupted, as a killed task is
+  test("an interrupt of the reading thread fails the read and leaves the response open") {
+    val response = new Response
+    withStream(response) { stream =>
+      Thread.currentThread.interrupt()
+      try intercept[ClosedByInterruptException](nextBatch(stream))
+      finally Thread.interrupted() // clears the interrupt for the next test
+    }
+    assert(!response.closed)
   }
 }

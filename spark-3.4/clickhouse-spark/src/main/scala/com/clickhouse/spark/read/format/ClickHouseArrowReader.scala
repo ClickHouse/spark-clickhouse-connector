@@ -109,7 +109,10 @@ class ClickHouseArrowReader(
 class ClickHouseArrowStream(response: InputStream, allocator: BufferAllocator) extends AutoCloseable {
   import ClickHouseArrowStream._
 
-  private val in = new PushbackInputStream(response, CONTINUATION.length)
+  private val in = new PushbackInputStream(response, CONTINUATION.length) {
+    // the response is the query's to close: closing it here would first read the rest of it
+    override def close(): Unit = ()
+  }
   private val reader = new ArrowStreamReader(in, allocator)
   private var schemaRead = false
   // Spark 3.3 asks for a batch again after the end
