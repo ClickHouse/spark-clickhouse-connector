@@ -91,6 +91,14 @@ class ClickHouseArrowStreamSuite extends AnyFunSuite with BeforeAndAfterAll {
     }
   }
 
+  // Spark 3.3 asks for a batch again after the end
+  test("a complete response has no batch when asked again after its end") {
+    withStream(new ByteArrayInputStream(arrowStream)) { stream =>
+      while (nextBatch(stream).isDefined) {}
+      assert(nextBatch(stream) === None)
+    }
+  }
+
   test("an error ClickHouse wrote after a batch fails the read with its text") {
     val failed = arrowStream.take(firstBatchEnd) ++ error.getBytes(UTF_8)
     Seq(new ByteArrayInputStream(failed), brokenOff(failed)).foreach { response =>
