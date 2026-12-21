@@ -507,6 +507,67 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
     }
   }
 
+  test("a large table of overlapping parts is split into balanced ranges that read every row once") {
+    // 10M rows in ten inserts, each across all 100 tenants and 91 days, so the parts overlap in key
+    val total = 10000000L
+    val inserts = 10
+    val db = if (useSuiteLevelDatabase) testDatabaseName else "db_pk_split"
+    val tbl = s"tbl_pk_split_large_${System.nanoTime()}"
+    try {
+      if (!useSuiteLevelDatabase) runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+      runClickHouseSQL(
+        s"""CREATE TABLE `$db`.`$tbl` (tenant_id UInt32, ts DateTime('UTC'), id Int64) ENGINE = MergeTree()
+           |PARTITION BY toYYYYMM(ts) ORDER BY (tenant_id, toStartOfHour(ts), id)
+           |""".stripMargin
+      )
+      (0 until inserts).foreach { k =>
+        runClickHouseSQL(
+          s"""INSERT INTO `$db`.`$tbl`
+             |SELECT id % 100, toDateTime('2024-01-01 00:00:00', 'UTC') + (id * 7919) % (91 * 86400), id
+             |FROM (SELECT toInt64(number * $inserts + $k) AS id FROM numbers(${total / inserts}))
+             |""".stripMargin
+        )
+      }
+      syncReplicas(db, tbl)
+      val week = "ts >= toDateTime('2024-02-01 00:00:00', 'UTC') AND ts < toDateTime('2024-02-08 00:00:00', 'UTC')"
+      val inWeek = clickHouseLong(s"SELECT count() FROM `$db`.`$tbl` WHERE $week")
+      def table = spark.table(s"`$db`.`$tbl`")
+      // the rows ClickHouse holds in the range of each task of `df`, within `where`
+      def rowsPerRange(df: DataFrame, where: String): Seq[Long] = inputPartitions(df).map { part =>
+        clickHouseLong(s"SELECT count() FROM `$db`.`$tbl` WHERE ${part.filterExpr.get} AND ($where)")
+      }
+
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key -> "16") {
+        eventuallyOnCloud {
+          val perRange = rowsPerRange(table, "1")
+          assert(perRange.length === 16)
+          assert(perRange.sum === total)
+          perRange.foreach(n => assert(n > total / 16 / 2 && n < total / 16 * 3 / 2, perRange))
+          // each task reads exactly the rows of its range
+          assert(rowsPerTask(table.select("id"), 16).map(_.toLong) === perRange)
+        }
+        checkAnswer(
+          spark.sql(s"SELECT COUNT(*), MIN(id), MAX(id), SUM(id) FROM `$db`.`$tbl`"),
+          Row(total, 0L, total - 1, total * (total - 1) / 2)
+        )
+      }
+
+      // a week of the 91 days, in tasks of 100k rows of the granules the filter keeps
+      withPrimaryKeySplit(READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key -> "100000") {
+        val sparkWeek = "ts >= timestamp'2024-02-01 00:00:00Z' AND ts < timestamp'2024-02-08 00:00:00Z'"
+        def df = table.filter(sparkWeek).select("id")
+        eventuallyOnCloud {
+          val perRange = rowsPerRange(df, week)
+          assert(perRange.length > 1)
+          assert(perRange.sum === inWeek)
+          assert(rowsPerTask(df, perRange.length).map(_.toLong) === perRange)
+        }
+      }
+    } finally
+      if (useSuiteLevelDatabase) dropTableWithRetry(db, tbl)
+      else runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$tbl`")
+  }
+
   /**
    * Creates a table of `rows` ids in 64-row granules, partitioned into equal parts of the ids, thirds by default, or
    * unpartitioned with 1.
@@ -529,6 +590,12 @@ abstract class ClickHousePrimaryKeySplitSuite extends SparkClickHouseSingleTest 
   // each Cloud query may reach another replica, and mergeTreeIndex ignores select_sequential_consistency
   private def syncReplicas(db: String, tbl: String): Unit =
     if (isCloud) runClickHouseSQL(s"SYSTEM SYNC REPLICA ON CLUSTER default `$db`.`$tbl`")
+
+  /** The single number `sql` returns, run in ClickHouse. */
+  private def clickHouseLong(sql: String): Long = {
+    val row = runClickHouseSQL(s"SELECT toString(($sql)) AS v").head().getString(0)
+    "\"v\":\"(-?\\d+)\"".r.findFirstMatchIn(row).map(_.group(1).toLong).getOrElse(fail(s"no number in $row"))
+  }
 
   /** Runs `f` with reads split by `byPrimaryKey`, and with `confs`. */
   private def withPrimaryKeySplit(confs: (String, String)*)(f: => Unit): Unit =
