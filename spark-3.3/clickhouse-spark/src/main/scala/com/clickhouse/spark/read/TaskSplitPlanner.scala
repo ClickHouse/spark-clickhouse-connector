@@ -97,10 +97,22 @@ private[read] class TaskSplitPlanner(
       case (Some(_), Some(_)) => throw CHClientException(
           s"Set either ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key} or ${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key}, not both"
         )
-      case (Some(tasks), None) => Tasks(tasks)
-      case (None, Some(rowsPerTask)) => RowsPerTask(rowsPerTask)
-      case (None, None) => PrimaryKeySplitSettings.default(defaultParallelism)
+      case (Some(tasks), None) =>
+        logSizing(s"${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key} asks for $tasks tasks")
+        Tasks(tasks)
+      case (None, Some(rowsPerTask)) =>
+        logSizing(s"${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS.key} asks for $rowsPerTask rows per task")
+        RowsPerTask(rowsPerTask)
+      case (None, None) =>
+        val settings = PrimaryKeySplitSettings.default(defaultParallelism)
+        logSizing(
+          s"the default asks for ${settings.tasks} tasks, from Spark's default parallelism of $defaultParallelism"
+        )
+        settings
     }
+
+  private def logSizing(sizing: String): Unit =
+    log.info(s"Sizing the primary key split of ${scanJob.tableSpec.database}.${scanJob.tableSpec.name}: $sizing")
 
   // a table a split reads, on `nodes`
   private case class SplitTable(table: TableSpec, nodes: Nodes)

@@ -14,6 +14,7 @@
 
 package com.clickhouse.spark.read.split.primarykey
 
+import com.clickhouse.spark.Logging
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.ClickHouseErrCode
 import com.clickhouse.spark.expr.PushedFilter
@@ -24,7 +25,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import scala.util.control.NonFatal
 
 /** Plans the primary key ranges a table is read in, from its primary index. */
-object PrimaryKeyRangePlanner {
+object PrimaryKeyRangePlanner extends Logging {
 
   // `mergeTreeIndex` returns these, then the primary key columns
   private val IndexColumns = Set("part_name", "mark_number", "rows_in_granule")
@@ -74,7 +75,10 @@ object PrimaryKeyRangePlanner {
           splitSettings,
           serverPassthroughSettings
         )
-      } yield createPrimaryKeyRanges(splittablePrimaryKey, cutPoints)
+      } yield {
+        logCuts(table, splittablePrimaryKey, primaryIndexConditions, cutPoints)
+        createPrimaryKeyRanges(splittablePrimaryKey, cutPoints)
+      }
     catch {
       case NonFatal(e) => Left(NotSplittable("planning the primary key ranges failed", Some(e)))
     }
@@ -224,6 +228,24 @@ object PrimaryKeyRangePlanner {
 
   // each range repeats its bounds in every scan query
   private def isTooLong(cutPoint: Seq[String]): Boolean = cutPoint.exists(_.length > MaxLiteralLength)
+
+  // where the ranges are cut, and the filters that narrowed the index read
+  private def logCuts(
+    table: TableSpec,
+    primaryKey: Seq[PrimaryKeyEntry],
+    primaryIndexConditions: Seq[String],
+    cutPoints: Seq[Seq[String]]
+  )(implicit nodeClient: NodeClient): Unit = if (log.isDebugEnabled) {
+    val key = primaryKey.map(_.sql).mkString("(", ", ", ")")
+    val cuts = cutPoints.map(_.mkString("(", ", ", ")")).mkString(", ")
+    val within =
+      if (primaryIndexConditions.isEmpty) "no filter on the primary key"
+      else s"filters on the primary key ${primaryIndexConditions.map(c => s"($c)").mkString(" AND ")}"
+    log.debug(
+      s"Cut ${table.database}.${table.name} on ${nodeClient.nodeSpec.host} into ${cutPoints.length + 1} ranges of " +
+        s"$key at $cuts, within $within"
+    )
+  }
 
   /** The `[lower, upper)` ranges between consecutive cut points, open-ended at both ends. */
   private def createPrimaryKeyRanges(
