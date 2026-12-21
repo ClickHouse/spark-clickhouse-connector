@@ -170,6 +170,7 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     val insertSettings: InsertSettings = new InsertSettings();
     settings.foreach { case (k, v) => insertSettings.setOption(k, v) }
     insertSettings.setDatabase(database)
+    insertSettings.setQueryId(queryId)
     // TODO: check what type of compression is supported by the client v2
     insertSettings.compressClientRequest(true)
     val payload: Array[Byte] = readAllBytes(data)
@@ -183,7 +184,7 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
       case Success(resp: InsertResponse) => Right(deserializer(is))
       case Failure(se: ServerException) =>
         Left(CHServerException(se.getCode, se.getMessage, Some(nodeSpec), Some(se)))
-      case Failure(ex) => Left(CHClientException(ex.getMessage, Some(nodeSpec), Some(ex)))
+      case Failure(ex) => Left(CHClientException(withQueryId(ex, queryId), Some(nodeSpec), Some(ex)))
     }
   }
 
@@ -203,7 +204,7 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     Try(client.query(sql, querySettings).get(queryTimeoutMs, TimeUnit.MILLISECONDS)) match {
       case Success(response: QueryResponse) => Right(deserializer(response.getInputStream))
       case Failure(se: ServerException) => Left(CHServerException(se.getCode, se.getMessage, Some(nodeSpec), Some(se)))
-      case Failure(ex: Exception) => Left(CHClientException(ex.getMessage, Some(nodeSpec), Some(ex)))
+      case Failure(ex: Exception) => Left(CHClientException(withQueryId(ex, queryId), Some(nodeSpec), Some(ex)))
     }
   }
 
@@ -237,13 +238,19 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     Try(client.query(sql, querySettings).get(queryTimeoutMs, TimeUnit.MILLISECONDS)) match {
       case Success(response: QueryResponse) => response
       case Failure(se: ServerException) => throw CHServerException(se.getCode, se.getMessage, Some(nodeSpec), Some(se))
-      case Failure(ex: Exception) => throw CHClientException(ex.getMessage, Some(nodeSpec), Some(ex))
+      case Failure(ex: Exception) => throw CHClientException(withQueryId(ex, queryId), Some(nodeSpec), Some(ex))
     }
   }
 
   // //////////////////////////////////////////////////////////////////////////////
   // /////////////////////////////////// Hook /////////////////////////////////////
   // //////////////////////////////////////////////////////////////////////////////
+
+  // in the form ClickHouse's own errors give it, unless the client's message already holds it
+  private def withQueryId(ex: Throwable, queryId: String): String = Option(ex.getMessage) match {
+    case Some(message) if message.contains(queryId) => message
+    case message => s"${message.getOrElse(ex.getClass.getName)} (queryId= $queryId)"
+  }
 
   def onExecuteQuery(queryId: String, sql: String): Unit = log.debug(
     s"""Execute ClickHouse SQL [$queryId]:
