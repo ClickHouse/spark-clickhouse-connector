@@ -18,7 +18,6 @@ import com.clickhouse.spark.{ClickHouseHelper, Logging, TaskMetric}
 import com.clickhouse.spark.client.{NodeClient, NodesClient}
 import com.clickhouse.data.ClickHouseCompression
 import com.clickhouse.spark.format.StreamOutput
-import org.apache.spark.TaskContext
 import org.apache.spark.sql.catalyst.{InternalRow, SQLConfHelper}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 import org.apache.spark.sql.connector.metric.CustomTaskMetric
@@ -68,20 +67,7 @@ abstract class ClickHouseReader[Record](
 
   def format: String
 
-  lazy val resp: QueryResponse = {
-    val response = nodeClient.queryAndCheck(scanQuery, format)
-    logQueryId(response.getQueryId)
-    response
-  }
-
-  // ties this task to its query in ClickHouse's system.query_log
-  private def logQueryId(queryId: String): Unit = {
-    val task = Option(TaskContext.get()).fold("A task")(t =>
-      s"Spark task ${t.partitionId()}.${t.attemptNumber()} in stage ${t.stageId()}.${t.stageAttemptNumber()}"
-    )
-    val rows = part.filterExpr.getOrElse("all rows")
-    log.info(s"$task reads $database.$table $rows on ${nodeClient.nodeSpec.host}: ClickHouse query id $queryId")
-  }
+  lazy val resp: QueryResponse = nodeClient.queryAndCheck(scanQuery, format)
 
   def totalBlocksRead: Long = 0L // resp.getSummary.getStatistics.getBlocks
 
