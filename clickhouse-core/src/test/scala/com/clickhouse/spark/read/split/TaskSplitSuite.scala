@@ -12,10 +12,10 @@
  * limitations under the License.
  */
 
-package com.clickhouse.spark.read
+package com.clickhouse.spark.read.split
 
-import com.clickhouse.spark.read.TaskSplit._
-import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
+import com.clickhouse.spark.read.split.TaskSplit._
+import com.clickhouse.spark.read.split.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primarykey.{
   FitsOneTask,

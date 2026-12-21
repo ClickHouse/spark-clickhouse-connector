@@ -12,9 +12,9 @@
  * limitations under the License.
  */
 
-package com.clickhouse.spark.read
+package com.clickhouse.spark.read.split
 
-import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
+import com.clickhouse.spark.Constants._
 
 /** The split a read is configured for, `name` being its value of `read.split.strategy`. */
 sealed abstract class TaskSplitStrategy(val name: String)

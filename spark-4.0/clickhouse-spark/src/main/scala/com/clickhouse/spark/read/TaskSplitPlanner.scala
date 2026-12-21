@@ -17,8 +17,9 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.{ClickHouseHelper, Utils}
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
-import com.clickhouse.spark.read.TaskSplit.{OneTask, OneTaskReason}
-import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
+import com.clickhouse.spark.read.split.{TaskSplit, TaskSplitStrategy}
+import com.clickhouse.spark.read.split.TaskSplit.{OneTask, OneTaskReason}
+import com.clickhouse.spark.read.split.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primarykey.{
   LimitedToOneTask,

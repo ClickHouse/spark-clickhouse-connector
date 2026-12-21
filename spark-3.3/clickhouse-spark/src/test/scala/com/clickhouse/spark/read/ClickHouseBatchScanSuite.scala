@@ -19,8 +19,9 @@ import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.ClickHouseTable
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.expr.PushedFilter
-import com.clickhouse.spark.read.TaskSplit.{OneTask, OneTaskReason}
-import com.clickhouse.spark.read.TaskSplit.OneTaskReason._
+import com.clickhouse.spark.read.split.TaskSplit
+import com.clickhouse.spark.read.split.TaskSplit.{OneTask, OneTaskReason}
+import com.clickhouse.spark.read.split.TaskSplit.OneTaskReason._
 import com.clickhouse.spark.spec.{
   ClusterSpec,
   DistributedEngineSpec,

@@ -12,12 +12,12 @@
  * limitations under the License.
  */
 
-package com.clickhouse.spark.read
+package com.clickhouse.spark.read.split
 
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primarykey.{FitsOneTask, LimitedToOneTask, NotSplittable, TableKeyRanges}
 import com.clickhouse.spark.spec.{Nodes, TableSpec}
-import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
+import com.clickhouse.spark.Constants._
 
 /** How a read is split into tasks. Every task's table, nodes and filter follow from it alone. */
 sealed trait TaskSplit
@@ -52,16 +52,16 @@ object TaskSplit {
     /** The configured split does not apply to the read, which may impact read performance. */
     sealed abstract class Fallback(val message: String) extends OneTaskReason
 
-    case object Chosen extends Intended(s"${READ_SPLIT_STRATEGY.key} is $SPLIT_STRATEGY_NONE")
-    case object TasksOne extends Intended(s"${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key} is 1")
+    case object Chosen extends Intended(s"$READ_SPLIT_STRATEGY_KEY is $SPLIT_STRATEGY_NONE")
+    case object TasksOne extends Intended(s"$READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED_KEY is 1")
     case object RowsFitOneTask extends Intended("the primary index sizes the rows read to one task")
     case object DistributedPartitions extends Fallback(
           "the partitions of a Distributed table can't be listed through its engine; " +
-            s"${READ_DISTRIBUTED_CONVERT_LOCAL.key} reads it by shard and partition"
+            s"$READ_DISTRIBUTED_CONVERT_LOCAL_KEY reads it by shard and partition"
         )
     case object DistributedIndex extends Fallback(
           "a Distributed table has no primary index across shards; " +
-            s"${READ_DISTRIBUTED_CONVERT_LOCAL.key} reads it by shard and key range"
+            s"$READ_DISTRIBUTED_CONVERT_LOCAL_KEY reads it by shard and key range"
         )
     case object SinglePartition extends Fallback("system.parts lists at most one partition")
     case class NoKeyRanges(why: NotSplittable) extends Fallback(why.reason)
@@ -113,7 +113,7 @@ object TaskSplit {
           why match {
             case LimitedToOneTask =>
               SplitLog.Info(
-                s"$shards: the tasks of the read (${READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED.key}) give each shard one"
+                s"$shards: the tasks of the read ($READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED_KEY) give each shard one"
               )
             case FitsOneTask => SplitLog.Info(s"$shards: ${RowsFitOneTask.message}")
             case NotSplittable(reason, cause) => SplitLog.Warn(s"$shards, $slow: $reason", cause)

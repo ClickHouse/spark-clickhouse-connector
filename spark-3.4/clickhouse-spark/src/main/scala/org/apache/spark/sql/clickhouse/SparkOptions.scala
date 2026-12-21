@@ -15,7 +15,7 @@
 package org.apache.spark.sql.clickhouse
 
 import com.clickhouse.data.ClickHouseCompression
-import com.clickhouse.spark.read.TaskSplitStrategy
+import com.clickhouse.spark.read.split.TaskSplitStrategy
 import org.apache.spark.internal.config.ConfigEntry
 import org.apache.spark.sql.catalyst.SQLConfHelper
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._

@@ -17,7 +17,8 @@ package com.clickhouse.spark.read
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.read.format.{ClickHouseBinaryReader, ClickHouseJsonReader}
-import com.clickhouse.spark.read.TaskSplit._
+import com.clickhouse.spark.read.split.TaskSplit
+import com.clickhouse.spark.read.split.TaskSplit._
 import com.clickhouse.spark.read.split.partition.TablePartition
 import com.clickhouse.spark.read.split.primarykey.TableKeyRanges
 import com.clickhouse.spark.{BlocksReadMetric, BytesReadMetric, ClickHouseHelper, Logging, SQLHelper, Utils}

@@ -47,6 +47,14 @@ object Constants {
   //////////////////////////////////////////////////////////
   ////////// clickhouse datasource read properties /////////
   //////////////////////////////////////////////////////////
+  final val READ_DISTRIBUTED_CONVERT_LOCAL_KEY = "spark.clickhouse.read.distributed.convertLocal"
+  final val READ_SPLIT_STRATEGY_KEY            = "spark.clickhouse.read.split.strategy"
+  final val READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED_KEY =
+    "spark.clickhouse.read.split.byPrimaryKey.parallelismFixed"
+  // values of READ_SPLIT_STRATEGY_KEY
+  final val SPLIT_STRATEGY_NONE           = "none"
+  final val SPLIT_STRATEGY_BY_PARTITION   = "byPartition"
+  final val SPLIT_STRATEGY_BY_PRIMARY_KEY = "byPrimaryKey"
 
   //////////////////////////////////////////////////////////
   ///////// clickhouse datasource write properties /////////
