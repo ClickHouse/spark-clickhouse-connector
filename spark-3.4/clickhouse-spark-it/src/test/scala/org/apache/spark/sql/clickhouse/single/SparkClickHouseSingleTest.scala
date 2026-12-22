@@ -116,7 +116,7 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     .set("spark.clickhouse.write.batchSize", "2")
     .set("spark.clickhouse.write.maxRetry", "2")
     .set("spark.clickhouse.write.retryInterval", "1")
-    .set("spark.clickhouse.write.retryableErrorCodes", "241")
+    .set("spark.clickhouse.write.retryableErrorCodes", "241,244")
     .set("spark.clickhouse.write.write.repartitionNum", "0")
     .set("spark.clickhouse.read.format", "json")
     .set("spark.clickhouse.write.format", "json")
