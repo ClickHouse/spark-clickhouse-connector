@@ -20,7 +20,7 @@ import org.scalatest.funsuite.AnyFunSuite
 class ClickHouseArrowSelectItemSuite extends AnyFunSuite {
 
   private def select(dataType: DataType, nullable: Boolean = false, columns: Set[String] = Set("c")): String =
-    ClickHouseArrowReader.selectItem(columns)("`c`", StructField("c", dataType, nullable))
+    ClickHouseArrowQuery.selectItem(columns)("`c`", StructField("c", dataType, nullable))
 
   test("values Arrow carries as their Spark type are selected as they are stored") {
     Seq(

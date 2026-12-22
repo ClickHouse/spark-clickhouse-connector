@@ -155,7 +155,7 @@ The six trees diverge in narrow, predictable places. Diff carefully:
 The symbols `VariantType`, `VariantVal`, and `Variant` do not exist on the
 Spark 3.x classpath. Variant-handling code — the 4.x `ClickHouseArrowStreamWriter`
 override of `revisedDataSchema`, its `variantToJsonString` helper, the
-`VariantType` cases of `ClickHouseArrowReader` and `ClickHouseArrowColumnVector`,
+`VariantType` cases of `ClickHouseArrowQuery` and `ClickHouseArrowColumnVector`,
 schema-mapping branches, related tests — lives **only** in the 4.x trees
 (`spark-4.0/`, `spark-4.1/`, `spark-4.2/`). (The base `ClickHouseWriter.revisedDataSchema`
 field itself exists in every version; only the Variant-rewrite override is
@@ -184,7 +184,7 @@ wraps `com.clickhouse.client.api.Client` from `com.clickhouse:client-v2`.
 - **Read and write format names are not symmetric** — `binary` is read-only;
   `json` and `arrow` exist on both sides. New data types must be wired through
   every format the user could pick on either side, not just the default. For
-  the `arrow` read format that is two places: `ClickHouseArrowReader.selectItem`
+  the `arrow` read format that is two places: `ClickHouseArrowQuery.Conversions`
   (what ClickHouse converts in the query because Arrow cannot carry it as its
   Spark type) and `ClickHouseArrowColumnVector` (the pairs of a Spark type and
   an Arrow vector that are read; any other pair fails the read).

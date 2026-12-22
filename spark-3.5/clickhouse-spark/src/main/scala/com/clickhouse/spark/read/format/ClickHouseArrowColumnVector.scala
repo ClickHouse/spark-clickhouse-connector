@@ -159,7 +159,7 @@ object ClickHouseArrowColumnVector {
         new ClickHouseArrowColumnVector(dataType, v) {
           override def getInt(rowId: Int): Int = v.getDataBuffer.getInt(rowId * 4L)
         }
-      case (DateType, v: UInt2Vector) => // Date from ClickHouse 26.1 and older
+      case (DateType, v: UInt2Vector) => // Date from ClickHouse before 26.2
         new ClickHouseArrowColumnVector(dataType, v) {
           override def getInt(rowId: Int): Int = uint16(v, rowId)
         }

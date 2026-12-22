@@ -26,7 +26,7 @@ import org.apache.spark.sql.types.StructField
 /**
  * The query of one scan task and its response, in any read format.
  *
- * @param formatSettings the ClickHouse settings the format is read with
+ * @param formatSettings the ClickHouse settings the format is read with; those the user set win over them
  * @param selectItem how the SELECT reads a column, given the column as the SELECT names it
  * @param checkServer fails the read when the server it goes to cannot send its result in the format
  */
@@ -39,7 +39,8 @@ class ClickHouseScanQuery(
   checkServer: NodeClient => Unit = _ => ()
 ) extends SQLConfHelper with AutoCloseable {
 
-  private val readSettings: Option[String] = conf.getConf(READ_SETTINGS)
+  // the server settings the user set, passed through in the SQL
+  private val serverPassthroughSettings: Option[String] = conf.getConf(READ_SETTINGS)
 
   private lazy val nodesClient = NodesClient(part.candidateNodes, scanJob.readOptions.clientQueryTimeout)
 
@@ -60,21 +61,29 @@ class ClickHouseScanQuery(
        |${scanJob.groupByClause.getOrElse("")}
        |${scanJob.orderByClause.getOrElse("")}
        |${scanJob.limit.map(n => s"LIMIT $n").getOrElse("")}
-       |${readSettings.map(settings => s"SETTINGS $settings").getOrElse("")}
+       |${serverPassthroughSettings.map(settings => s"SETTINGS $settings").getOrElse("")}
        |""".stripMargin
   }
+
+  // volatile: Spark can ask for the metrics in another thread than the one that reads
+  @volatile private var answered = false
 
   /** Sent on first use, to a server that passed the check. */
   lazy val resp: QueryResponse = {
     val server = nodesClient.node // the same one for both: each call picks a node at random
     checkServer(server)
-    server.queryAndCheck(sql, format, formatSettings)
+    val response = server.queryAndCheck(sql, format, formatSettings)
+    answered = true
+    response
   }
 
-  def metrics: Array[CustomTaskMetric] = Array(
-    TaskMetric(BLOCKS_READ, 0L), // resp.getSummary.getStatistics.getBlocks
-    TaskMetric(BYTES_READ, resp.getReadBytes)
-  )
+  /** None before ClickHouse answered: Spark asks after a failed read too, which must not send the query again. */
+  def metrics: Array[CustomTaskMetric] =
+    if (!answered) Array.empty
+    else Array(
+      TaskMetric(BLOCKS_READ, 0L), // resp.getSummary.getStatistics.getBlocks
+      TaskMetric(BYTES_READ, resp.getReadBytes)
+    )
 
   override def close(): Unit = nodesClient.close()
 }

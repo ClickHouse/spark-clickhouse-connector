@@ -19,7 +19,7 @@ import com.clickhouse.spark.base.ClickHouseServerStub
 import com.clickhouse.spark.read.format.ClickHouseJsonReader
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.ClickHouseTable
-import com.clickhouse.spark.exception.CHClientException
+import com.clickhouse.spark.exception.{CHClientException, CHServerException}
 import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.split.TaskSplit
 import com.clickhouse.spark.read.split.TaskSplit.{OneTask, OneTaskReason}
@@ -121,6 +121,25 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
       StructField("c", ArrayType(tuple, containsNull = false)),
       StructField("c", MapType(IntegerType, tuple, valueContainsNull = false))
     ).foreach(column => assert(read(column, "26.3.34.136")._1 === Seq(dataQuery), column))
+  }
+
+  // Spark asks a task for its metrics when it ends, also after its read failed
+  test("a query that fails is sent once, in every read format") {
+    Seq("json", "binary", "arrow").foreach { format =>
+      ClickHouseServerStub.withServer("26.4.1.1141", failsQueries = true) { server =>
+        val job = scanJob(SPLIT_STRATEGY_NONE)
+          .copy(node = server.node, readSchema = new StructType().add("c", IntegerType))
+        val scan = under(format)(batchScan(job))
+        val partition = scan.inputPartitions.head
+        val reader =
+          if (scan.supportColumnarReads(partition)) scan.createColumnarReader(partition)
+          else scan.createReader(partition)
+        intercept[CHServerException](reader.next())
+        assert(reader.currentMetricsValues.isEmpty, format)
+        reader.close()
+        assert(server.queries === Seq("SELECT `c` FROM `db`.`dist`"), format)
+      }
+    }
   }
 
   test("a Distributed table with more shards than tasks is read in one task per shard, not warned about") {
