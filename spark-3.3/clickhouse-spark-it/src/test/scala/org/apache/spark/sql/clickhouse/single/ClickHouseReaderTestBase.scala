@@ -18,6 +18,7 @@ import com.clickhouse.spark.{KnownReadDifferences, TypeTables}
 import com.clickhouse.spark.TypeTables.{Json, Scalar, Tuple, TypeColumn, TypeTable}
 import com.clickhouse.spark.exception.CHClientException
 import org.apache.spark.SPARK_VERSION
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.types._
@@ -258,6 +259,17 @@ trait ClickHouseReaderTestBase extends SparkClickHouseSingleTest {
         assert(result(0).getString(1) == "Bob")
         assert(result(0).getString(2) == "Bob2")
         assert(result(0).getString(3) == "Bob3")
+    }
+  }
+
+  test("a read reports the bytes ClickHouse read for it") {
+    withKVTable("test_db", "test_read_metrics", valueColDef = "String") { (actualDb: String, actualTbl: String) =>
+      runClickHouseSQL(s"INSERT INTO $actualDb.$actualTbl VALUES (1, 'a'), (2, 'b')")
+      val df = spark.sql(s"SELECT key, value FROM $actualDb.$actualTbl")
+      assert(df.collect().length == 2)
+      val scan = df.queryExecution.executedPlan.collectFirst { case scan: BatchScanExec => scan }
+        .getOrElse(fail(s"no ClickHouse scan in ${df.queryExecution.executedPlan}"))
+      assert(scan.metrics("bytesRead").value > 0)
     }
   }
 

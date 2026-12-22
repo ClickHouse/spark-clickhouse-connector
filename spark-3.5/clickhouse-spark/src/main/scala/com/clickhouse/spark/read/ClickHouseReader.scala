@@ -35,8 +35,6 @@ abstract class ClickHouseReader[Record](
   val readDistributedUseClusterNodes: Boolean = conf.getConf(READ_DISTRIBUTED_USE_CLUSTER_NODES)
   val readDistributedConvertLocal: Boolean = conf.getConf(READ_DISTRIBUTED_CONVERT_LOCAL)
 
-  val database: String = part.table.database
-  val table: String = part.table.name
   val readSchema: StructType = scanJob.readSchema
 
   def format: String

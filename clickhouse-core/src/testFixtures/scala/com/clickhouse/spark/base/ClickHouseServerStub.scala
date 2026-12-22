@@ -24,7 +24,10 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import scala.collection.JavaConverters._
 import scala.io.Source
 
-/** A local HTTP server in the place of ClickHouse: it tells its version, and answers any other query with no data. */
+/**
+ * A local HTTP server in the place of ClickHouse: it tells its version, and answers any other query with no data, or
+ * with an error when it fails queries.
+ */
 class ClickHouseServerStub private (server: HttpServer) {
 
   private val received = new ConcurrentLinkedQueue[String]
@@ -44,7 +47,7 @@ object ClickHouseServerStub {
 
   val VERSION_QUERY = "SELECT version() AS version"
 
-  def withServer[T](version: String)(f: ClickHouseServerStub => T): T = {
+  def withServer[T](version: String, failsQueries: Boolean = false)(f: ClickHouseServerStub => T): T = {
     val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     val stub = new ClickHouseServerStub(server)
     server.createContext(
@@ -53,8 +56,12 @@ object ClickHouseServerStub {
         override def handle(exchange: HttpExchange): Unit = {
           val query = Source.fromInputStream(exchange.getRequestBody, "UTF-8").mkString.replaceAll("\\s+", " ").trim
           stub.received.add(query)
-          val answer = if (query == VERSION_QUERY) s"""{"version":"$version"}""".getBytes(UTF_8) else Array.empty[Byte]
-          exchange.sendResponseHeaders(200, if (answer.isEmpty) -1 else answer.length)
+          val (status, text) =
+            if (query == VERSION_QUERY) (200, s"""{"version":"$version"}""")
+            else if (failsQueries) (500, "Code: 395. DB::Exception: boom")
+            else (200, "")
+          val answer = text.getBytes(UTF_8)
+          exchange.sendResponseHeaders(status, if (answer.isEmpty) -1 else answer.length)
           exchange.getResponseBody.write(answer)
           exchange.close()
         }
