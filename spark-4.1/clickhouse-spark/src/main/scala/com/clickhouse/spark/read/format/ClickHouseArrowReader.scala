@@ -60,7 +60,11 @@ class ClickHouseArrowReader(
 
   private var batch: ColumnarBatch = _
 
-  override def next(): Boolean = {
+  private var closed = false
+
+  // synchronized with close: Spark can close the reader while the thread of a TRANSFORM or Python UDF is in next()
+  override def next(): Boolean = synchronized {
+    if (closed) throw CHClientException("The Arrow reader is closed")
     val opened = stream.getOrElse {
       val arrowStream = new ClickHouseArrowStream(query.resp.getInputStream, allocator)
       stream = Some(arrowStream)
@@ -90,12 +94,15 @@ class ClickHouseArrowReader(
     new ColumnarBatch(columns, root.getRowCount)
   }
 
-  // the vectors go back to the allocator before it is closed
+  // the query first, which ends a next() in another thread; the vectors go back to the allocator before it is closed
   override def close(): Unit =
-    try stream.foreach(_.close())
+    try query.close()
     finally
-      try allocator.close()
-      finally query.close()
+      synchronized {
+        closed = true
+        try stream.foreach(_.close())
+        finally allocator.close()
+      }
 }
 
 /**
