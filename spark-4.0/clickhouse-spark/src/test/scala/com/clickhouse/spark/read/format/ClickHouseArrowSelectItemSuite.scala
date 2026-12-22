@@ -14,7 +14,6 @@
 
 package com.clickhouse.spark.read.format
 
-import com.clickhouse.spark.exception.CHClientException
 import org.apache.spark.sql.types._
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -81,13 +80,17 @@ class ClickHouseArrowSelectItemSuite extends AnyFunSuite {
       "mapApply((k2, v2) -> (toString(k2), arrayMap(x3 -> toString(x3), v2)), `c`)")
   }
 
-  test("a nullable tuple is selected as it is, and rejected when its fields need a conversion") {
+  test("a nullable tuple is selected as it is, or keeps its NULLs when its fields need a conversion") {
     assert(select(new StructType().add("a", ShortType), nullable = true) === "`c`")
-    val message = intercept[CHClientException] {
-      select(new StructType().add("a", StringType), nullable = true)
-    }.getMessage
-    assert(message.contains("read.format=arrow does not read the nullable struct<a:string>"), message)
-    // the tuple is nullable as an array element too
-    intercept[CHClientException](select(ArrayType(new StructType().add("a", StringType), containsNull = true)))
+    val tuple = new StructType().add("a", StringType)
+    assert(select(tuple, nullable = true) === "if(isNull(`c`), NULL, tuple(toString(tupleElement(`c`, 1))))")
+    // the tuple is nullable as an array element, a map value and a field of another tuple too
+    assert(select(ArrayType(tuple)) ===
+      "arrayMap(x0 -> if(isNull(x0), NULL, tuple(toString(tupleElement(x0, 1)))), `c`)")
+    assert(select(MapType(IntegerType, tuple)) ===
+      "mapApply((k0, v0) -> (k0, if(isNull(v0), NULL, tuple(toString(tupleElement(v0, 1))))), `c`)")
+    assert(select(new StructType().add("n", ShortType).add("t", tuple)) ===
+      "tuple(tupleElement(`c`, 1), if(isNull(tupleElement(`c`, 2)), NULL, " +
+      "tuple(toString(tupleElement(tupleElement(`c`, 2), 1)))))")
   }
 }
