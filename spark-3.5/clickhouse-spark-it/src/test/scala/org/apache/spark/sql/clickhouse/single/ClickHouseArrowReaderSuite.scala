@@ -19,9 +19,13 @@ import com.clickhouse.spark.read.ClickHouseBatchScan
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.util.ArrowUtils
 import org.scalatest.tags.Cloud
 
 import java.math.{BigDecimal => JBigDecimal}
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration._
 
 @Cloud
 class ClickHouseCloudArrowReaderSuite extends ClickHouseArrowReaderSuite with ClickHouseCloudMixIn
@@ -460,6 +464,58 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
         s"SELECT COUNT(key), SUM(key), SUM(CAST(value AS BIGINT)) FROM (SELECT key, value FROM $db.$tbl)",
         Seq(Row(rows.toLong, rows.toLong * (rows - 1) / 2, rows.toLong * (rows - 1) / 2))
       )
+    }
+  }
+
+  // as Spark does when a LIMIT ends a task while a TRANSFORM or, up to Spark 3.5, a Python UDF still reads the scan
+  test("a reader closed while another thread is in next() frees its memory") {
+    val df = spark.sql("SELECT number FROM clickhouse.system.numbers")
+    val scan = batchScan(df).scan.asInstanceOf[ClickHouseBatchScan]
+    val allocated = ArrowUtils.rootAllocator.getAllocatedMemory
+    (1 to 20).foreach { _ =>
+      val reader = scan.createColumnarReader(scan.planInputPartitions.head)
+      assert(reader.next())
+      val reading = Future(while (reader.next()) {}) // system.numbers has no end, only the close ends this
+      Thread.sleep(5)
+      reader.close()
+      assert(Await.ready(reading, 30.seconds).value.exists(_.isFailure), "a closed reader looked read to its end")
+    }
+    assert(ArrowUtils.rootAllocator.getAllocatedMemory === allocated)
+  }
+
+  // Spark feeds the script from a thread of its own, which is still loading a batch when the LIMIT ends the task
+  test("a LIMIT ends a query while a script still reads the scan") {
+    val db = if (useSuiteLevelDatabase) testDatabaseName else "test_db"
+    val view = "arrow_endless_view"
+    try {
+      if (!useSuiteLevelDatabase) {
+        runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+      }
+      runClickHouseSQL(
+        s"""CREATE VIEW `$db`.`$view` AS
+           |SELECT arrayMap(x -> rand(x), range(1000000)) AS data FROM system.numbers
+           |""".stripMargin
+      )
+      if (isCloud) Thread.sleep(1000)
+
+      // batches of one 4 MB row, and generated code, which does not copy it: most of the time goes into loading
+      withSQLConf(
+        "spark.sql.codegen.wholeStage" -> "true",
+        READ_SETTINGS_KEY -> readSettingsWith("max_block_size=1")
+      ) {
+        // two lines, as Spark reads one ahead: with only one it would wait for the endless input
+        val df = spark.sql(
+          s"""SELECT TRANSFORM(size(data)) USING 'sleep 0.2; echo first; echo second; cat > /dev/null' AS (line)
+             |FROM $db.$view LIMIT 1
+             |""".stripMargin
+        )
+        (1 to 10).foreach(_ => assert(df.collect() === Array(Row("first"))))
+      }
+    } finally {
+      runClickHouseSQL(s"DROP VIEW IF EXISTS `$db`.`$view`")
+      if (!useSuiteLevelDatabase) {
+        runClickHouseSQL(s"DROP DATABASE IF EXISTS `$db`")
+      }
     }
   }
 
