@@ -66,24 +66,26 @@ class ClickHouseScanQuery(
   }
 
   // volatile: Spark can ask for the metrics in another thread than the one that reads
-  @volatile private var answered = false
+  @volatile private var answer: Option[QueryResponse] = None
 
   /** Sent on first use, to a server that passed the check. */
   lazy val resp: QueryResponse = {
     val server = nodesClient.node // the same one for both: each call picks a node at random
     checkServer(server)
     val response = server.queryAndCheck(sql, format, formatSettings)
-    answered = true
+    answer = Some(response)
     response
   }
 
   /** None before ClickHouse answered: Spark asks after a failed read too, which must not send the query again. */
-  def metrics: Array[CustomTaskMetric] =
-    if (!answered) Array.empty
-    else Array(
-      TaskMetric(BLOCKS_READ, 0L), // resp.getSummary.getStatistics.getBlocks
-      TaskMetric(BYTES_READ, resp.getReadBytes)
-    )
+  def metrics: Array[CustomTaskMetric] = answer match {
+    case None => Array.empty
+    case Some(response) =>
+      Array(
+        TaskMetric(BLOCKS_READ, 0L), // response.getSummary.getStatistics.getBlocks
+        TaskMetric(BYTES_READ, response.getReadBytes)
+      )
+  }
 
   override def close(): Unit = nodesClient.close()
 }
