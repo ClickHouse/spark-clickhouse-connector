@@ -15,6 +15,7 @@
 package com.clickhouse.spark.read
 
 import com.clickhouse.spark.Log4j2CaptureHelper
+import com.clickhouse.spark.base.ClickHouseServerStub
 import com.clickhouse.spark.read.format.ClickHouseJsonReader
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.ClickHouseTable
@@ -46,6 +47,7 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
 import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types._
 import com.clickhouse.spark.read.split.primarykey.NotSplittable
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -67,11 +69,6 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
 
   // Spark runs a DataFrame's plan again as it is, also after spark.clickhouse.read.format changed
   test("a scan reads in the format it was built with") {
-    def under[T](format: String)(run: => T): T = {
-      val conf = new SQLConf
-      conf.setConfString(READ_FORMAT.key, format)
-      SQLConf.withExistingConf(conf)(run)
-    }
     val rows = under("json")(batchScan(scanJob()))
     val batches = under("arrow")(batchScan(scanJob()))
     under("arrow") {
@@ -82,6 +79,48 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
       finally reader.close()
     }
     under("json")(assert(batches.supportColumnarReads(batches.inputPartitions.head)))
+  }
+
+  // against a stub, as CI runs no ClickHouse before 26.4
+  test("arrow does not read a nullable tuple from ClickHouse before 26.4, which does not send its NULLs") {
+    // the queries that reading `column` sends to a server of `version`, and how the read fails: the stub sends no data
+    def read(column: StructField, version: String): (Seq[String], String) =
+      ClickHouseServerStub.withServer(version) { server =>
+        val job = scanJob(SPLIT_STRATEGY_NONE).copy(node = server.node, readSchema = StructType(Seq(column)))
+        val scan = under("arrow")(batchScan(job))
+        val reader = scan.createColumnarReader(scan.inputPartitions.head)
+        val error = intercept[CHClientException](reader.next()).getMessage
+        // Spark ends the task of a failed read with both, and neither may send a query
+        reader.currentMetricsValues
+        reader.close()
+        (server.queries, error)
+      }
+
+    val tuple = new StructType().add("a", IntegerType)
+    val versionQuery = ClickHouseServerStub.VERSION_QUERY
+    val dataQuery = "SELECT `c` FROM `db`.`dist`"
+    Seq(
+      StructField("c", tuple),
+      StructField("c", ArrayType(tuple)),
+      StructField("c", MapType(IntegerType, tuple)),
+      StructField("c", new StructType().add("t", tuple), nullable = false)
+    ).foreach { column =>
+      val (queries, error) = read(column, "26.3.34.136")
+      assert(queries === Seq(versionQuery), column)
+      assert(
+        error.contains("Cannot read the nullable tuples in `c` with spark.clickhouse.read.format=arrow " +
+          "from ClickHouse before 26.4. This server runs 26.3.34.136,"),
+        error
+      )
+      assert(read(column, "26.4.1.1141")._1 === Seq(versionQuery, dataQuery), column)
+    }
+    // the version is only asked for when it matters
+    Seq(
+      StructField("c", IntegerType),
+      StructField("c", tuple, nullable = false),
+      StructField("c", ArrayType(tuple, containsNull = false)),
+      StructField("c", MapType(IntegerType, tuple, valueContainsNull = false))
+    ).foreach(column => assert(read(column, "26.3.34.136")._1 === Seq(dataQuery), column))
   }
 
   test("a Distributed table with more shards than tasks is read in one task per shard, not warned about") {
@@ -272,6 +311,12 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
   )
 
   private val catalogNode = NodeSpec("127.0.0.1")
+
+  private def under[T](format: String)(run: => T): T = {
+    val conf = new SQLConf
+    conf.setConfString(READ_FORMAT.key, format)
+    SQLConf.withExistingConf(conf)(run)
+  }
 
   private def batchScan(job: ScanJobDescription): ClickHouseBatchScan =
     new ClickHouseBatchScan(job, UserAnalyticsFactory.createCapture(), tableColumns = Map.empty, defaultParallelism = 2)

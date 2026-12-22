@@ -15,11 +15,13 @@
 package com.clickhouse.spark.read.format
 
 import com.clickhouse.client.api.ClientConfigProperties
+import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseScanQuery, ScanJobDescription}
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.vector.VectorSchemaRoot
 import org.apache.arrow.vector.ipc.ArrowStreamReader
+import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.READ_FORMAT
 import org.apache.spark.sql.clickhouse.SparkUtils
 import org.apache.spark.sql.connector.metric.CustomTaskMetric
 import org.apache.spark.sql.connector.read.PartitionReader
@@ -48,7 +50,8 @@ class ClickHouseArrowReader(
       part,
       "ArrowStream",
       ClickHouseArrowReader.settings,
-      ClickHouseArrowReader.selectItem(scanJob.readSchema.fieldNames.toSet)
+      ClickHouseArrowReader.selectItem(scanJob.readSchema.fieldNames.toSet),
+      ClickHouseArrowReader.checkServer(scanJob.readSchema)
     )
 
   private val readSchema: StructType = scanJob.readSchema
@@ -77,7 +80,8 @@ class ClickHouseArrowReader(
 
   override def get: ColumnarBatch = batch
 
-  override def currentMetricsValues: Array[CustomTaskMetric] = query.metrics
+  // none before ClickHouse answered: Spark asks a failed read too, and the query's metrics would send the query
+  override def currentMetricsValues: Array[CustomTaskMetric] = if (stream.isEmpty) Array.empty else query.metrics
 
   private def columnarBatch(root: VectorSchemaRoot): ColumnarBatch = {
     val vectors = root.getFieldVectors
@@ -198,6 +202,32 @@ object ClickHouseArrowReader {
     "output_format_arrow_fixed_string_as_fixed_byte_array" -> "1"
   ).map { case (name, value) => ClientConfigProperties.serverSetting(name) -> value }
 
+  // the first version that writes a NULL tuple to Arrow as NULL (ClickHouse/ClickHouse#101272)
+  private val NullTuplesSince = "26.4"
+
+  /** Fails the read of a nullable tuple from ClickHouse before 26.4, which sends a NULL tuple as zeros and NULLs. */
+  def checkServer(schema: StructType)(server: NodeClient): Unit = {
+    val columns = schema.filter(field => hasNullableTuple(field.dataType, field.nullable))
+    lazy val version = server.serverVersion // a query of its own, so asked for only when a column needs it
+    if (columns.nonEmpty && version.isOlderThan(NullTuplesSince)) {
+      throw CHClientException(
+        s"Cannot read the nullable tuples in ${columns.map(c => s"`${c.name}`").mkString(", ")} " +
+          s"with ${READ_FORMAT.key}=arrow from ClickHouse before $NullTuplesSince. " +
+          s"This server runs $version, which sends a NULL tuple as a tuple of zeros and NULLs. " +
+          s"Set ${READ_FORMAT.key}=json, or upgrade ClickHouse to $NullTuplesSince or later.",
+        Some(server.nodeSpec)
+      )
+    }
+  }
+
+  private def hasNullableTuple(dataType: DataType, nullable: Boolean): Boolean = dataType match {
+    case struct: StructType => nullable || struct.exists(field => hasNullableTuple(field.dataType, field.nullable))
+    case ArrayType(elementType, containsNull) => hasNullableTuple(elementType, containsNull)
+    case MapType(keyType, valueType, valueContainsNull) =>
+      hasNullableTuple(keyType, nullable = false) || hasNullableTuple(valueType, valueContainsNull)
+    case _ => false
+  }
+
   // Int128, UInt128, Int256 and UInt256 as the connector maps them; Arrow carries them as bytes without a sign
   private val WideInteger = DecimalType(38, 0)
 
@@ -248,16 +278,12 @@ object ClickHouseArrowReader {
           converted(element, field.dataType, field.nullable, depth, columns)
         }
         if (convertedElements.forall(_.isEmpty)) None
-        else if (nullable) {
-          // tuple(...) would turn a NULL tuple into a tuple of NULLs
-          throw CHClientException(
-            s"read.format=arrow does not read the nullable ${struct.catalogString}: " +
-              "its fields need a conversion that would lose which tuples are NULL"
-          )
-        } else {
-          Some(convertedElements.zip(elements).map { case (convertedElement, element) =>
+        else {
+          val rebuilt = convertedElements.zip(elements).map { case (convertedElement, element) =>
             convertedElement.getOrElse(element)
-          }.mkString("tuple(", ", ", ")"))
+          }.mkString("tuple(", ", ", ")")
+          // tuple(...) alone would turn a NULL tuple into a tuple of NULLs
+          Some(if (nullable) s"if(isNull($value), NULL, $rebuilt)" else rebuilt)
         }
       case _ => None
     }
