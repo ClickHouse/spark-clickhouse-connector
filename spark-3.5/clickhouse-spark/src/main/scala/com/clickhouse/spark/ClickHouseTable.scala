@@ -18,6 +18,8 @@ import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.expr.{Expr, OrderExpr}
 import com.clickhouse.spark.func.FunctionRegistry
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow
+import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.clickhouse.SchemaUtils
 import org.apache.spark.sql.catalyst.{InternalRow, SQLConfHelper}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.READ_DISTRIBUTED_CONVERT_LOCAL
 import org.apache.spark.sql.clickhouse.{ClickHouseUnsupportedType, ExprUtils, ReadOptions, WriteOptions}
@@ -151,10 +153,13 @@ case class ClickHouseTable(
       ACCEPT_ANY_SCHEMA // TODO check schema and handle extra columns before writing
     ).asJava
 
-  override lazy val schema: StructType = Utils.tryWithResource(NodeClient(node, clientQueryTimeoutMs)) {
-    implicit nodeClient =>
-      queryTableSchema(database, table)
-  }
+  // every column with its ClickHouse type
+  private lazy val clickHouseColumns: Seq[(String, String)] =
+    Utils.tryWithResource(NodeClient(node, clientQueryTimeoutMs)) { implicit nodeClient =>
+      queryTableColumns(database, table)
+    }
+
+  override lazy val schema: StructType = SchemaUtils.fromClickHouseSchema(clickHouseColumns)
 
   private lazy val unsupportedColumns: Seq[(String, String)] = ClickHouseUnsupportedType.unsupportedColumns(schema)
 
@@ -195,6 +200,7 @@ case class ClickHouseTable(
     }
 
   override def newScanBuilder(options: CaseInsensitiveStringMap): ScanBuilder = {
+    val readOptions = new ReadOptions(options.asCaseSensitiveMap())
     val scanJob = read.ScanJobDescription(
       node = node,
       tz = tz,
@@ -203,12 +209,19 @@ case class ClickHouseTable(
       cluster = cluster,
       localTableSpec = localTableSpec,
       localTableEngineSpec = localTableEngineSpec,
-      readOptions = new ReadOptions(options.asCaseSensitiveMap()),
+      readOptions = readOptions,
       functionRegistry = functionRegistry
     )
     // TODO schema of partitions
     val partTransforms = Array[Transform]()
-    new ClickHouseScanBuilder(scanJob, schema, metadataSchema, partTransforms)
+    new ClickHouseScanBuilder(
+      scanJob,
+      schema,
+      metadataSchema,
+      partTransforms,
+      tableColumns = clickHouseColumns.toMap,
+      defaultParallelism = SparkSession.active.sparkContext.defaultParallelism
+    )
   }
 
   /** The written data must not target placeholder [[ClickHouseUnsupportedType]] columns. */

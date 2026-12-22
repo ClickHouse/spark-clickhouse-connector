@@ -14,6 +14,7 @@
 
 package com.clickhouse.spark
 
+import com.clickhouse.spark.expr.PushedFilter
 import org.apache.spark.sql.sources._
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -106,5 +107,45 @@ class SQLHelperSuite extends AnyFunSuite with SQLHelper {
     withJvmZone("America/Los_Angeles") {
       assert(compile(EqualTo("d", Date.valueOf("2024-01-05"))) === Some("`d` = '2024-01-05'"))
     }
+  }
+
+  test("pushed filters keep the shape of a comparison and of an IN list, timestamps as compileFilter writes them") {
+    val eight = Instant.parse("2024-01-05T08:00:00Z")
+    val nine = Instant.parse("2024-01-05T09:00:00Z")
+    val pushed = compilePushedFilters(Seq(
+      GreaterThanOrEqual("ts", Timestamp.from(eight)),
+      In("ts", Array[Any](Timestamp.from(eight), nine)),
+      IsNotNull("ts")
+    ))
+    assert(pushed === Seq(
+      PushedFilter.Compare("ts", PushedFilter.Op.GtEq, "toDateTime64('2024-01-05 08:00:00', 6, 'UTC')"),
+      PushedFilter.In(
+        "ts",
+        Seq("toDateTime('2024-01-05 08:00:00', 'UTC')", "toDateTime('2024-01-05 09:00:00', 'UTC')")
+      ),
+      PushedFilter.Other("`ts` IS NOT NULL", Set("ts"))
+    ))
+  }
+
+  test("a pushed filter is the SQL compileFilter compiles, and is left out when that pushes nothing") {
+    val whole = Instant.parse("2024-01-05T08:00:00Z")
+    val subSecond = Instant.parse("2024-01-05T09:00:00.5Z")
+    val filters = Seq(
+      EqualTo("id", 1),
+      LessThan("ts", whole),
+      LessThanOrEqual("ts", subSecond),
+      GreaterThan("s", "b'c"),
+      GreaterThanOrEqual("ts", Timestamp.from(whole)),
+      In("ts", Array[Any](whole)),
+      In("ts", Array[Any](whole, subSecond)),
+      In("id", Array.empty[Any]),
+      In("s", Array[Any]("a", "b'c")),
+      Not(In("ts", Array[Any](whole))),
+      And(In("ts", Array[Any](subSecond)), IsNotNull("ts")),
+      Or(EqualTo("id", 1), IsNull("id"))
+    )
+    filters.foreach(f => assert(compilePushedFilters(Seq(f)).map(_.sql) === compile(f).toSeq, f))
+    // the IN list with a timestamp a DateTime cannot hold, alone and inside AND
+    assert(filters.count(f => compilePushedFilters(Seq(f)).isEmpty) === 2)
   }
 }

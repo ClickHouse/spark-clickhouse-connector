@@ -140,7 +140,12 @@ abstract class UserAnalyticsEventsSuite extends SparkClickHouseSingleTest {
 
       val enabled = options(SEND_ANONYMOUS_USAGE_STATS.key -> "true") // the shared IT conf turns reporting off
       val readCapture = UserAnalyticsFactory.createCapture()
-      new ClickHouseBatchScan(scanJob(table, new ReadOptions(enabled)), readCapture).createReaderFactory
+      new ClickHouseBatchScan(
+        scanJob(table, new ReadOptions(enabled)),
+        readCapture,
+        tableColumns = Map.empty,
+        defaultParallelism = 1
+      ).createReaderFactory
       assert(readCapture.events.map(_.event) === Seq("read"))
 
       val writeCapture = UserAnalyticsFactory.createCapture()
@@ -175,6 +180,8 @@ abstract class UserAnalyticsEventsSuite extends SparkClickHouseSingleTest {
       assert(writeEvent.format === spark.conf.get("spark.clickhouse.write.format"))
       assert(readEvent.convertLocal.toString === spark.conf.get("spark.clickhouse.read.distributed.convertLocal"))
       assert(writeEvent.convertLocal.toString === spark.conf.get("spark.clickhouse.write.distributed.convertLocal"))
+      assert(readEvent.readSplitStrategy === Some(spark.conf.get("spark.clickhouse.read.split.strategy")))
+      assert(writeEvent.readSplitStrategy === None)
     }
   }
 
@@ -208,7 +215,12 @@ abstract class UserAnalyticsEventsSuite extends SparkClickHouseSingleTest {
       val disabled = options(SEND_ANONYMOUS_USAGE_STATS.key -> "false")
 
       val readCapture = UserAnalyticsFactory.createCapture()
-      new ClickHouseBatchScan(scanJob(table, new ReadOptions(disabled)), readCapture).createReaderFactory
+      new ClickHouseBatchScan(
+        scanJob(table, new ReadOptions(disabled)),
+        readCapture,
+        tableColumns = Map.empty,
+        defaultParallelism = 1
+      ).createReaderFactory
 
       val writeCapture = UserAnalyticsFactory.createCapture()
       new ClickHouseBatchWrite(writeJob(table, new WriteOptions(disabled)), isOverwrite = false, writeCapture)

@@ -63,6 +63,7 @@ private object UserAnalyticsRuntimeSuite {
         format = "json",
         engine = "MergeTree",
         convertLocal = false,
+        readSplitStrategy = None,
         serverVersion = None,
         streaming = false
       )
