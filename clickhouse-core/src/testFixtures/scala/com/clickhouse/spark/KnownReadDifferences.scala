@@ -44,14 +44,12 @@ package com.clickhouse.spark
  *   nested object                                works                     {"a.b": 1} for {"a": {"b": 1}}
  *   array                                        works                     becomes an object
  *   path of type Date, DateTime or Enum          works                     fails
- *   Int64, ClickHouse before 25.8                becomes a string          works
  * JSON on Spark 3.x                              empty string (#639)       text of a Java object (#639)
  * Variant on Spark 4.x                           works                     works
  *   NULL                                         fails                     fails
  *   array                                        works                     becomes an object
  *   named Tuple                                  works                     becomes an array
  *   Date, DateTime or Enum                       works                     fails
- *   Int64, ClickHouse before 25.8                becomes a string          works
  * Variant on Spark 3.x                           not supported             not supported
  * Time, BFloat16, Dynamic, Point                 not supported             not supported
  * }}}
