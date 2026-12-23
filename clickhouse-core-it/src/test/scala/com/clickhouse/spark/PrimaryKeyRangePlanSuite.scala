@@ -15,7 +15,6 @@
 package com.clickhouse.spark
 
 import com.clickhouse.client.ClickHouseProtocol.HTTP
-import com.clickhouse.data.ClickHouseVersion
 import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseProvider, ClickHouseSingleMixIn}
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.expr.PushedFilter
@@ -581,15 +580,6 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
 
   private def mergeTree(columns: String, clauses: String, settings: String*): String =
     s"$columns ENGINE = MergeTree $clauses SETTINGS ${(s"index_granularity = $granule" +: settings).mkString(", ")}"
-
-  // the image tag says `latest` or `head`, so ask the server
-  private lazy val serverVersion: ClickHouseVersion = {
-    var version = ""
-    withNodeClient()(client =>
-      version = client.syncQueryAndCheckOutputJSONEachRow("SELECT version() AS v").records.head.get("v").asText
-    )
-    ClickHouseVersion.of(version)
-  }
 
   // a connection whose queries run under `timeZone`, as the catalog option clickhouse_setting_session_timezone makes them
   private def withSessionTimeZone(timeZone: String)(f: NodeClient => Unit): Unit =
