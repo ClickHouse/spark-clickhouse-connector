@@ -49,4 +49,13 @@ trait ClickHouseProvider {
     } {
       client => block(client)
     }
+
+  /** The version of the running server. The image tag can be `latest` or `head`, so this asks the server. */
+  lazy val serverVersion: ClickHouseVersion = {
+    var version = ""
+    withNodeClient() { client =>
+      version = client.syncQueryAndCheckOutputJSONEachRow("SELECT version() AS v").records.head.get("v").asText
+    }
+    ClickHouseVersion.of(version)
+  }
 }

@@ -14,9 +14,19 @@
 
 package org.apache.spark.sql.clickhouse.single
 
+import com.clickhouse.spark.{KnownReadDifferences, TypeTables}
+import com.clickhouse.spark.TypeTables.{Json, Scalar, Tuple, TypeColumn, TypeTable}
+import com.clickhouse.spark.exception.CHClientException
+import org.apache.spark.SPARK_VERSION
 import org.apache.spark.sql.functions.col
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.types._
+import org.apache.spark.unsafe.types.VariantVal
+
+import java.nio.file.{Files, Paths}
+import scala.collection.JavaConverters._
+import scala.collection.mutable
+import scala.util.Try
 
 /**
  * Shared test cases for both JSON and Binary readers.
@@ -81,6 +91,137 @@ trait ClickHouseReaderTestBase extends SparkClickHouseSingleTest {
 
     catalogDF
   }
+
+  // ============================================================================
+  // Every type of TypeTables
+  // ============================================================================
+
+  (TypeTables.supported(SPARK_VERSION) ++ TypeTables.unsupported(SPARK_VERSION)).foreach { table =>
+    test(s"${table.name}: ClickHouse accepts the rows")(create(table).get)
+  }
+
+  TypeTables.supported(SPARK_VERSION).foreach { table =>
+    table.columns.foreach { column =>
+      testRead(table, s"${table.name}.${column.name}: ${column.clickhouseType}") {
+        val result = Try(readColumn(table, column))
+        report(table, column, result.map { case (sparkType, values) => s"$sparkType ${values.mkString(" | ")}" })
+        check(table, column)(assert(result.get === (column.sparkType -> column.rows.map(show))))
+      }
+    }
+
+    testRead(table, s"${table.name}: the whole table, through the catalog and spark.read") {
+      val columns = table.columns.filter(knownDifference(table, _).isEmpty)
+      val names = "id" +: columns.map(_.name)
+      val rows = readTableWithBothAPIs(testDatabaseName, table.name, names.mkString(", "), Some("id")).collect()
+      columns.foreach(c => assert(rows.map(row => show(row.getAs[Any](c.name))).toSeq === c.rows.map(show), c.name))
+    }
+  }
+
+  TypeTables.unsupported(SPARK_VERSION).foreach { table =>
+    val column = table.columns.head
+    testRead(table, s"${table.name}: reading the ${column.clickhouseType} fails with its name, the rest works") {
+      val result = Try {
+        val df = spark.table(s"$testDatabaseName.${table.name}")
+        val error = intercept[CHClientException](df.select(column.name).collect())
+        assert(error.getMessage.contains(s"`${column.name}` ${column.clickhouseType}"))
+        assert(df.select("id").collect().length === column.rows.length)
+        df.schema(column.name).dataType.catalogString
+      }
+      report(table, column, result)
+      check(table, column)(assert(result.get === column.sparkType))
+    }
+  }
+
+  /** A test that reads a table, canceled if ClickHouse did not accept its rows. */
+  private def testRead(table: TypeTable, name: String)(body: => Unit): Unit = test(name) {
+    assume(create(table).isSuccess, "ClickHouse did not accept the rows")
+    withSQLConf(
+      "spark.sql.session.timeZone" -> "UTC",
+      "spark.sql.datetime.java8API.enabled" -> "true",
+      // the default from ClickHouse 25.8: integers in JSON are numbers, not strings
+      READ_SETTINGS_KEY -> readSettingsWith("output_format_json_quote_64bit_integers=0")
+    )(body)
+  }
+
+  private val created = mutable.Map.empty[String, Try[Unit]]
+
+  /** Creates and fills the table for the first test that needs it. */
+  private def create(table: TypeTable): Try[Unit] = {
+    table.since.foreach(version => assume(serverVersion.isNewerOrEqualTo(version), s"needs ClickHouse $version"))
+    created.getOrElseUpdate(
+      table.name,
+      Try {
+        val settings = table.settings.map { case (name, value) => s"option.clickhouse_setting_$name" -> value }
+        runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$testDatabaseName`")
+        runClickHouseSQL(table.createSql(testDatabaseName), cmdRunnerOptions ++ settings)
+        eventuallyOnCloud(runClickHouseSQL(table.insertSql(testDatabaseName)))
+      }
+    )
+  }
+
+  private lazy val readFormat: String = spark.conf.get("spark.clickhouse.read.format")
+
+  /** The column's Spark type, and its values in the order of the ids. */
+  private def readColumn(table: TypeTable, column: TypeColumn): (String, Seq[String]) = {
+    val df = spark.table(s"$testDatabaseName.${table.name}").select("id", column.name)
+    val rows = df.collect().sortBy(_.getInt(0))
+    df.schema(column.name).dataType.catalogString -> rows.map(row => show(row.get(1))).toSeq
+  }
+
+  /** A value of Spark or of TypeTables as text, to compare and to report. */
+  private def show(value: Any): String = value match {
+    case null => "NULL"
+    case Scalar(_, spark) => show(spark)
+    case Json(_, document) => TypeTables.normalizeJson(document)
+    case variant: VariantVal => TypeTables.normalizeJson(variantToJson(variant))
+    case Tuple(fields @ _*) => fields.map(show).mkString("(", ", ", ")")
+    case struct: Row => struct.toSeq.map(show).mkString("(", ", ", ")")
+    case items: scala.collection.Seq[_] => items.map(show).mkString("[", ", ", "]")
+    case entries: scala.collection.Map[_, _] =>
+      entries.toSeq.map { case (k, v) => s"${show(k)}: ${show(v)}" }.sorted.mkString("{", ", ", "}")
+    case text: String => s"'$text'"
+    case bytes: Array[Byte] => bytes.map(byte => f"$byte%02X").mkString("x'", "", "'")
+    case number: java.math.BigDecimal => number.stripTrailingZeros.toPlainString
+    case other => other.toString
+  }
+
+  private def knownDifference(table: TypeTable, column: TypeColumn): Option[String] =
+    KnownReadDifferences.cause(readFormat, SPARK_VERSION, table.name, column.name)
+
+  /** Checks a column. One with a known difference has to fail: its test is pending until it reads right. */
+  private def check(table: TypeTable, column: TypeColumn)(assertion: => Unit): Unit =
+    knownDifference(table, column) match {
+      case None => assertion
+      case Some(cause) if Try(assertion).isSuccess =>
+        fail(s"It reads right now, remove it from KnownReadDifferences: $cause")
+      case Some(cause) =>
+        info(cause)
+        pending
+    }
+
+  private val reportLines = mutable.ArrayBuffer.empty[String]
+
+  private def report(table: TypeTable, column: TypeColumn, result: Try[String]): Unit = {
+    val text = printable(result.fold(e => s"FAILS ${rootCause(e)}", identity)).take(500)
+    reportLines += s"${table.name}.${column.name}: ${column.clickhouseType} -> $text"
+  }
+
+  /** The first line of the innermost error. */
+  private def rootCause(error: Throwable): String =
+    if (error.getCause != null) rootCause(error.getCause)
+    else s"${error.getClass.getSimpleName}: ${error.getMessage}".takeWhile(_ != '\n')
+
+  /** The text for diff: control characters escaped, and without the object ids that change with every run. */
+  private def printable(text: String): String =
+    text.replaceAll("@[0-9a-f]+", "").flatMap(c => if (c.isControl) f"\\x${c.toInt}%02X" else c.toString)
+
+  /** Writes what this format read to build/read-types/<format>.txt, to compare formats with diff. */
+  override def afterAll(): Unit =
+    try if (reportLines.nonEmpty) {
+        val directory = Files.createDirectories(Paths.get("build", "read-types"))
+        Files.write(directory.resolve(s"$readFormat.txt"), reportLines.asJava)
+      }
+    finally super.afterAll()
 
   // ============================================================================
   // ArrayType Tests
