@@ -17,7 +17,7 @@ package com.clickhouse.spark.read
 import com.clickhouse.client.api.query.QueryResponse
 import com.clickhouse.spark.Metrics.{BLOCKS_READ, BYTES_READ}
 import com.clickhouse.spark.TaskMetric
-import com.clickhouse.spark.client.{NodeClient, NodesClient}
+import com.clickhouse.spark.client.NodesClient
 import org.apache.spark.sql.catalyst.SQLConfHelper
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf._
 import org.apache.spark.sql.connector.metric.CustomTaskMetric
@@ -28,15 +28,13 @@ import org.apache.spark.sql.types.StructField
  *
  * @param formatSettings the ClickHouse settings the format is read with; those the user set win over them
  * @param selectItem how the SELECT reads a column, given the column as the SELECT names it
- * @param checkServer fails the read when the server it goes to cannot send its result in the format
  */
 class ClickHouseScanQuery(
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition,
   format: String,
   formatSettings: Map[String, String] = Map.empty,
-  selectItem: (String, StructField) => String = (column, _) => column,
-  checkServer: NodeClient => Unit = _ => ()
+  selectItem: (String, StructField) => String = (column, _) => column
 ) extends SQLConfHelper with AutoCloseable {
 
   // the server settings the user set, passed through in the SQL
@@ -68,11 +66,9 @@ class ClickHouseScanQuery(
   // volatile: Spark can ask for the metrics in another thread than the one that reads
   @volatile private var answer: Option[QueryResponse] = None
 
-  /** Sent on first use, to a server that passed the check. */
+  /** Sent on first use. */
   lazy val resp: QueryResponse = {
-    val server = nodesClient.node // the same one for both: each call picks a node at random
-    checkServer(server)
-    val response = server.queryAndCheck(sql, format, formatSettings)
+    val response = nodesClient.node.queryAndCheck(sql, format, formatSettings)
     answer = Some(response)
     response
   }

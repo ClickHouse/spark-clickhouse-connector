@@ -42,8 +42,7 @@ class ClickHouseArrowReader(
       part,
       "ArrowStream",
       ClickHouseArrowQuery.settings,
-      ClickHouseArrowQuery.selectItem(scanJob.readSchema.fieldNames.toSet),
-      ClickHouseArrowQuery.checkServer(scanJob.readSchema)
+      ClickHouseArrowQuery.selectItem(scanJob.readSchema.fieldNames.toSet)
     )
 
   private val readSchema: StructType = scanJob.readSchema
@@ -85,7 +84,7 @@ class ClickHouseArrowReader(
         throw CHClientException(s"Expected ${readSchema.length} Arrow columns but ClickHouse sent ${root.getSchema}")
       } else {
         readSchema.fields.zipWithIndex.map { case (field, ordinal) =>
-          ClickHouseArrowColumnVector(field.name, field.dataType, vectors.get(ordinal))
+          ClickHouseArrowColumnVector(field.name, field.dataType, field.nullable, vectors.get(ordinal))
         }
       }
     new ColumnarBatch(columns, root.getRowCount)

@@ -43,13 +43,13 @@ class ClickHouseArrowColumnVectorSuite extends AnyFunSuite with BeforeAndAfterAl
   private def nullable(arrowType: ArrowType): FieldType = FieldType.nullable(arrowType)
 
   /** Reads `vector` of `rows` rows as `dataType`, then closes it. */
-  private def read[V <: FieldVector](dataType: DataType, vector: V, rows: Int)(fill: V => Unit)(
-    check: ColumnVector => Unit
-  ): Unit =
+  private def read[V <: FieldVector](dataType: DataType, vector: V, rows: Int, nullable: Boolean = false)(
+    fill: V => Unit
+  )(check: ColumnVector => Unit): Unit =
     try {
       fill(vector)
       vector.setValueCount(rows)
-      check(ClickHouseArrowColumnVector("c", dataType, vector))
+      check(ClickHouseArrowColumnVector("c", dataType, nullable, vector))
     } finally vector.close()
 
   private def utf8(text: String): Array[Byte] = text.getBytes(UTF_8)
@@ -238,23 +238,46 @@ class ClickHouseArrowColumnVectorSuite extends AnyFunSuite with BeforeAndAfterAl
     }
   }
 
+  private val structType = new StructType().add("n", ShortType).add("s", StringType)
+
+  /** A vector to read as `structType`; that of a nullable one has a first child that says whether it is NULL. */
+  private def structVector(ofNullable: Boolean): StructVector = {
+    val isNull = field("isNull", FieldType.notNullable(new ArrowType.Int(8, false)))
+    val fields = Seq(field("n", nullable(new ArrowType.Int(8, false))), field("s", nullable(ArrowType.Utf8.INSTANCE)))
+    val children = if (ofNullable) isNull +: fields else fields
+    field("c", FieldType.notNullable(ArrowType.Struct.INSTANCE), children: _*)
+      .createVector(allocator).asInstanceOf[StructVector]
+  }
+
   test("structs") {
-    val struct = field(
-      "c",
-      nullable(ArrowType.Struct.INSTANCE),
-      field("n", nullable(new ArrowType.Int(8, false))),
-      field("s", nullable(ArrowType.Utf8.INSTANCE))
-    ).createVector(allocator).asInstanceOf[StructVector]
-    val dataType = new StructType().add("n", ShortType).add("s", StringType)
-    read(dataType, struct, 2) { v =>
+    read(structType, structVector(ofNullable = false), 1) { v =>
+      v.setIndexDefined(0)
       v.getChildByOrdinal(0).asInstanceOf[UInt1Vector].setSafe(0, 255)
       v.getChildByOrdinal(1).asInstanceOf[VarCharVector].setNull(0)
-      v.setIndexDefined(0)
-      v.setNull(1)
     } { c =>
       val first = c.getStruct(0)
       assert(first.getShort(0) === 255 && first.isNullAt(1))
+      assert(!c.isNullAt(0) && !c.hasNull && c.numNulls === 0)
+    }
+  }
+
+  test("a nullable struct is NULL where its first child says so") {
+    read(structType, structVector(ofNullable = true), 3, nullable = true) { v =>
+      val nulls = v.getChildByOrdinal(0).asInstanceOf[UInt1Vector]
+      val numbers = v.getChildByOrdinal(1).asInstanceOf[UInt1Vector]
+      val strings = v.getChildByOrdinal(2).asInstanceOf[VarCharVector]
+      (0 until 3).foreach(v.setIndexDefined)
+      nulls.setSafe(0, 0); numbers.setSafe(0, 255); strings.setSafe(0, utf8("a"))
+      nulls.setSafe(1, 1); numbers.setNull(1); strings.setNull(1)
+      nulls.setSafe(2, 0); numbers.setNull(2); strings.setNull(2)
+    } { c =>
+      val first = c.getStruct(0)
+      assert(first.getShort(0) === 255 && first.getUTF8String(1).toString === "a")
       assert(c.isNullAt(1) && c.getStruct(1) === null)
+      // a struct of NULLs is not NULL
+      val last = c.getStruct(2)
+      assert(!c.isNullAt(2) && last.isNullAt(0) && last.isNullAt(1))
+      assert(c.hasNull && c.numNulls === 1)
     }
   }
 
@@ -272,8 +295,8 @@ class ClickHouseArrowColumnVectorSuite extends AnyFunSuite with BeforeAndAfterAl
   }
 
   test("a pair of a Spark type and an Arrow vector that is not read fails naming the column and both types") {
-    def rejected(dataType: DataType, vector: FieldVector): String =
-      try intercept[CHClientException](ClickHouseArrowColumnVector("c", dataType, vector)).getMessage
+    def rejected(dataType: DataType, vector: FieldVector, nullable: Boolean = false): String =
+      try intercept[CHClientException](ClickHouseArrowColumnVector("c", dataType, nullable, vector)).getMessage
       finally vector.close()
 
     val message = rejected(StringType, new VarBinaryVector("c", allocator))
@@ -285,15 +308,10 @@ class ClickHouseArrowColumnVectorSuite extends AnyFunSuite with BeforeAndAfterAl
     // only a UInt64 is an unsigned decimal, and it has no fraction
     rejected(DecimalType(20, 2), new UInt8Vector("c", allocator))
     rejected(LongType, new IntVector("c", allocator))
-    rejected(
-      new StructType().add("n", ShortType),
-      field(
-        "c",
-        nullable(ArrowType.Struct.INSTANCE),
-        field("n", nullable(new ArrowType.Int(16, true))),
-        field("s", nullable(ArrowType.Utf8.INSTANCE))
-      ).createVector(allocator)
-    )
+    rejected(new StructType().add("n", ShortType), structVector(ofNullable = false))
+    // only a nullable struct comes with a child that says whether it is NULL
+    rejected(structType, structVector(ofNullable = true))
+    rejected(structType, structVector(ofNullable = false), nullable = true)
     // also inside a container
     rejected(
       ArrayType(StringType), {
@@ -310,7 +328,8 @@ class ClickHouseArrowColumnVectorSuite extends AnyFunSuite with BeforeAndAfterAl
       new FieldType(true, new ArrowType.Int(32, true), new DictionaryEncoding(1L, false, null))
     ).createVector(allocator)
     try {
-      val message = intercept[CHClientException](ClickHouseArrowColumnVector("c", StringType, encoded)).getMessage
+      val message =
+        intercept[CHClientException](ClickHouseArrowColumnVector("c", StringType, nullable = false, encoded)).getMessage
       assert(
         message.contains("Column `c` arrived dictionary-encoded") &&
           message.contains("output_format_arrow_low_cardinality_as_dictionary") &&
