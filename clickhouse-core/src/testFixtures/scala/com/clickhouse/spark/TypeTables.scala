@@ -158,7 +158,11 @@ object TypeTables {
     document("mixed_scalars", """{"v": "text", "w": true}""", """{"v": 42, "w": "text"}""", """{"v": false, "w": 1.5}"""),
     document("mixed_types", """{"v": "text", "w": true}""", """{"v": 42, "w": [1]}""", """{"v": [{"x": 1}, {"x": "a"}], "w": {"y": 1.5}}"""),
     document("numbers", """{"v": -9223372036854775808}""", """{"v": 0.123456789, "w": 1e100}""", """{"v": 9223372036854775807}"""),
-    document("strings", """{"v": ""}""", """{"v": "café 🎉 @#$%", "w": "say \"hi\""}""", """{"v": "2024-03-15 10:20:30"}""")
+    document("strings", """{"v": ""}""", """{"v": "café 🎉 @#$%", "w": "say \"hi\""}""", """{"v": "2024-03-15 10:20:30"}"""),
+    // ClickHouse stores text that looks like a date as a Date or DateTime, unless its path already holds text
+    document("dates", """{"date": "2024-03-15"}""", """{"datetime": "2024-03-15 10:20:30"}""", """{"datetime64": "2024-03-15 10:20:30.123456789"}"""),
+    // ClickHouse prints "a" twice, as {"a": 1, "a": {"b": 2}}, so this expects the document as inserted
+    document("dotted_keys", """{"service": "x", "service.name": "y"}""", """{"a": 1, "a.b": 2, "a.b.c": 3}""", "{}")
   )
 
   /** Variant columns: name, ClickHouse type, and three values as SQL literal -> the JSON ClickHouse prints. */

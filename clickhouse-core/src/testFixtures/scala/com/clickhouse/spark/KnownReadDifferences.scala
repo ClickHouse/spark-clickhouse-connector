@@ -45,6 +45,8 @@ package com.clickhouse.spark
  *   nested object                                works                     {"a.b": 1} for {"a": {"b": 1}}
  *   array                                        works                     becomes an object
  *   path of type Date, DateTime or Enum          works                     fails
+ *   text that looks like a date or time          works                     fails
+ *   keys "a" and "a.b" in one document           "a" is lost               works
  * JSON on Spark 3.x                              empty string (#639)       text of a Java object (#639)
  * Variant on Spark 4.x                           works                     works
  *   NULL                                         fails                     fails
@@ -86,11 +88,12 @@ object KnownReadDifferences {
     json("DateTime('<zone>') is shifted (#615)", "(plain|nullable|nested)_types.*(tokyo|new_york)"),
     json("only Maps with String keys are read", "nested_types.map_key_(bool|u?int|float|decimal|date|fixed_string).*"),
     json("bytes that are not UTF-8 fail", ".*_not_utf8"),
+    json("the key a is lost in JSON that also has the key a.b", "json_types.document_dotted_keys"),
 
     binary("bytes that are not UTF-8 are replaced (#642)", ".*_not_utf8"),
     binary("IPv6 is not written as ClickHouse does (#644)", ".*ipv6.*"),
     binary("Array(Nullable(T)) fails for UInt64, DateTime and Tuple", ".*array_nullable_(uint64|datetime|named_tuple).*"),
-    binary("dates, times and enums fail in JSON and Variant", "(json_types.path|variant_types.variant)_(nullable_|array_)?(date|enum).*"),
+    binary("dates, times and enums fail in JSON and Variant", "(json_types.path|variant_types.variant)_(nullable_|array_)?(date|enum).*|json_types.document_dates"),
     binary("arrays become objects in JSON and Variant", "json_.*(path_array|document_(arrays|mixed_(types|array))).*|variant_types.*_arrays"),
     binary("nested objects are flattened to a.b in JSON", "json_types.document_nested_objects"),
     binary("a named Tuple loses its names in Variant", "variant_types.variant_tuples")
