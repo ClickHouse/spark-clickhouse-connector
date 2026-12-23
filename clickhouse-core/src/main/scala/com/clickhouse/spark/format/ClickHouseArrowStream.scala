@@ -12,7 +12,7 @@
  * limitations under the License.
  */
 
-package com.clickhouse.spark.read.format
+package com.clickhouse.spark.format
 
 import com.clickhouse.spark.exception.CHClientException
 import org.apache.arrow.memory.BufferAllocator

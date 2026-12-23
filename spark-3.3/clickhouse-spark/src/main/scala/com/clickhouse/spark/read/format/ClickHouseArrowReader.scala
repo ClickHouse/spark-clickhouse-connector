@@ -15,6 +15,7 @@
 package com.clickhouse.spark.read.format
 
 import com.clickhouse.spark.exception.CHClientException
+import com.clickhouse.spark.format.ClickHouseArrowStream
 import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseScanQuery, ScanJobDescription}
 import org.apache.arrow.memory.BufferAllocator
 import org.apache.arrow.vector.VectorSchemaRoot
