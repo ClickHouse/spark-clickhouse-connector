@@ -14,7 +14,50 @@
 
 package com.clickhouse.spark
 
-/** What a read format gets wrong today. The tests of these columns are pending, and fail once a column reads right. */
+/**
+ * What a read format gets wrong today. The tests of these columns are pending, and fail once a column reads right.
+ *
+ * The current state, to change together with the list below. An indented row is an exception to the row above it.
+ *
+ * {{{
+ * Type                                           json                      binary
+ * ---------------------------------------------  ------------------------  ------------------------------
+ * Bool, Float*, Int* and UInt* up to 38 digits   works                     works
+ *   NaN and infinity                             0, or NULL in a Nullable  works
+ * Decimal                                        works                     works
+ *   16 to 38 digits                              rounded, or fails         works
+ *   more than 38 digits                          whole table fails (#638)  whole table fails (#638)
+ * Date, Date32, DateTime, DateTime64             works                     works
+ *   type with a time zone                        shifted (#615)            works
+ * String, LowCardinality(String), UUID, IPv4     works                     works
+ * IPv6                                           works                     0:0:0:0:0:0:0:1 for ::1 (#644)
+ *   Array that mixes in IPv4-mapped addresses    works                     fails (clickhouse-java#3192)
+ * Enum8, Enum16                                  works                     works
+ * FixedString                                    works                     works
+ *   bytes that are not UTF-8                     fails                     replaced (#642)
+ * Interval*                                      fails                     fails
+ * Nullable, Array, Tuple                         works                     works
+ *   Array of Nullable UInt64, DateTime or Tuple  works                     fails
+ * Map                                            works                     works
+ *   key that is not a string in Spark            fails                     works
+ * JSON on Spark 4.x                              works                     works
+ *   nested object                                works                     {"a.b": 1} for {"a": {"b": 1}}
+ *   array                                        works                     becomes an object
+ *   path of type Date, DateTime or Enum          works                     fails
+ *   Int64, ClickHouse before 25.8                becomes a string          works
+ * JSON on Spark 3.x                              empty string (#639)       text of a Java object (#639)
+ * Variant on Spark 4.x                           works                     works
+ *   NULL                                         fails                     fails
+ *   array                                        works                     becomes an object
+ *   named Tuple                                  works                     becomes an array
+ *   Date, DateTime or Enum                       works                     fails
+ *   Int64, ClickHouse before 25.8                becomes a string          works
+ * Variant on Spark 3.x                           not supported             not supported
+ * Time, BFloat16, Dynamic, Point                 not supported             not supported
+ * }}}
+ *
+ * Reading a column that is not supported fails with its name and type, the rest of its table works.
+ */
 object KnownReadDifferences {
 
   /** `columns` is a regex for the whole of `table.column`, `spark` the start of the Spark versions that have it. */
