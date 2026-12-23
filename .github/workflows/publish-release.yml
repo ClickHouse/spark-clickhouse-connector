@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         scala: [ '2.12', '2.13' ]
-        spark: [ '3.3', '3.4', '3.5', '4.0', '4.1', '4.2' ]
+        spark: [ '3.3', '3.4', '3.5', '4.0', '4.1', '4.2', '4.3' ]
         exclude:
           # Spark 4.x only supports Scala 2.13
           - spark: '4.0'
@@ -40,6 +40,8 @@ jobs:
           - spark: '4.1'
             scala: '2.12'
           - spark: '4.2'
+            scala: '2.12'
+          - spark: '4.3'
             scala: '2.12'
     steps:
       - uses: actions/checkout@v4

@@ -35,7 +35,7 @@ libraryDependencies ++= Seq(
 )
 
 // The connector from Maven Central. Override the release with `-Dclickhouse_connector_version=...`
-// (the 4.1 / 4.2 runtimes are only published from the first release that includes them).
+// (the 4.1 / 4.2 / 4.3 runtimes are only published from the first release that includes them).
 libraryDependencies ++= {
   if (useLocalConnector) Nil
   else {
