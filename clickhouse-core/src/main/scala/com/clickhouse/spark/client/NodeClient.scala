@@ -17,7 +17,7 @@ package com.clickhouse.spark.client
 import com.clickhouse.client.api.{Client, ServerException}
 import com.clickhouse.client.api.insert.{InsertResponse, InsertSettings}
 import com.clickhouse.client.api.query.{QueryResponse, QuerySettings}
-import com.clickhouse.data.{ClickHouseFormat, ClickHouseVersion}
+import com.clickhouse.data.ClickHouseFormat
 import com.clickhouse.shaded.org.apache.commons.io.IOUtils
 import com.clickhouse.spark.Logging
 
@@ -216,11 +216,6 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     case Left(rethrow) => throw rethrow
     case Right(output) => output
   }
-
-  /** The version of the ClickHouse server, asked for on every call. */
-  def serverVersion: ClickHouseVersion = ClickHouseVersion.of(
-    syncQueryAndCheckOutputJSONEachRow("SELECT version() AS version").records.head.get("version").asText
-  )
 
   // //////////////////////////////////////////////////////////////////////////////
   // ///////////////////////// ret QueryResponse /////////////////////////////

@@ -80,9 +80,11 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
   private def decimal(text: String): JBigDecimal = new JBigDecimal(text)
 
   private lazy val serverVersion: ClickHouseVersion = {
-    var version: ClickHouseVersion = null
-    withNodeClient()(client => version = client.serverVersion)
-    version
+    var version = ""
+    withNodeClient()(client =>
+      version = client.syncQueryAndCheckOutputJSONEachRow("SELECT version() AS v").records.head.get("v").asText
+    )
+    ClickHouseVersion.of(version)
   }
 
   test("arrow converts in ClickHouse only what Arrow cannot carry") {
@@ -428,10 +430,11 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
     }
   }
 
-  test("nullable tuples keep their NULLs, or fail the read from ClickHouse before 26.4") {
+  test("nullable tuples keep their NULLs") {
     assume(serverVersion.isNewerOrEqualTo("26.1"), "ClickHouse has no Nullable(Tuple(...))")
     val tuples = Seq(
       "numbers" -> "Nullable(Tuple(a Int32, b Nullable(Int32)))",
+      "stored" -> "Nullable(Tuple(b Bool, dec Decimal(9, 2), d Date, arr Array(UInt16), m Map(Int32, Int64)))",
       "text" -> "Nullable(Tuple(s String, n Int32))",
       "mixed" -> "Nullable(Tuple(arr Array(UUID), m Map(String, UInt8), w Int256, t Tuple(e Enum8('x' = 1), n Int32)))",
       "nested" -> "Nullable(Tuple(n Int32, t Nullable(Tuple(s String, n Int32))))",
@@ -448,46 +451,42 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
       // the last row has a tuple of NULLs and zeros where the row before it has NULL
       runClickHouseSQL(
         s"""INSERT INTO `$db`.`$tbl` VALUES
-           |(1, (1, 2), ('a', 1), (['$uuid'], {'k': 255}, -5, ('x', 3)), (1, ('b', 2)),
+           |(1, (1, 2), (true, 1.25, '2026-01-02', [65535], {1: 2}), ('a', 1),
+           |  (['$uuid'], {'k': 255}, -5, ('x', 3)), (1, ('b', 2)),
            |  [(4, 5), NULL], [('c', 3), NULL], {'k': ('d', 6), 'n': NULL}),
-           |(2, NULL, NULL, NULL, NULL, [NULL], [], {}),
-           |(3, (0, NULL), ('', 0), ([], {}, 0, ('x', 0)), (0, NULL), [(0, 0)], [('', 0)], {'': ('', 0)})
+           |(2, NULL, NULL, NULL, NULL, NULL, [NULL], [], {}),
+           |(3, (0, NULL), (false, 0, '1970-01-01', [], {}), ('', 0),
+           |  ([], {}, 0, ('x', 0)), (0, NULL), [(0, 0)], [('', 0)], {'': ('', 0)})
            |""".stripMargin
       )
-      if (serverVersion.isOlderThan("26.4")) {
-        tuples.foreach { case (name, _) =>
-          val e = intercept[Exception](spark.sql(s"SELECT key, $name FROM $db.$tbl").collect())
-          assert(e.getMessage.contains(s"Cannot read the nullable tuples in `$name`"), e.getMessage)
-        }
-        checkRead(s"SELECT key FROM $db.$tbl", Seq(Row(1), Row(2), Row(3)))
-      } else {
-        checkRead(
-          s"SELECT * FROM $db.$tbl ORDER BY key",
-          Seq(
-            Row(
-              1,
-              Row(1, 2),
-              Row("a", 1),
-              Row(Seq(uuid), Map("k" -> 255.toShort), decimal("-5"), Row("x", 3)),
-              Row(1, Row("b", 2)),
-              Seq(Row(4, 5), null),
-              Seq(Row("c", 3), null),
-              Map("k" -> Row("d", 6), "n" -> null)
-            ),
-            Row(2, null, null, null, null, Seq(null), Seq(), Map()),
-            Row(
-              3,
-              Row(0, null),
-              Row("", 0),
-              Row(Seq(), Map(), decimal("0"), Row("x", 0)),
-              Row(0, null),
-              Seq(Row(0, 0)),
-              Seq(Row("", 0)),
-              Map("" -> Row("", 0))
-            )
+      checkRead(
+        s"SELECT * FROM $db.$tbl ORDER BY key",
+        Seq(
+          Row(
+            1,
+            Row(1, 2),
+            Row(true, decimal("1.25"), java.sql.Date.valueOf("2026-01-02"), Seq(65535), Map(1 -> 2L)),
+            Row("a", 1),
+            Row(Seq(uuid), Map("k" -> 255.toShort), decimal("-5"), Row("x", 3)),
+            Row(1, Row("b", 2)),
+            Seq(Row(4, 5), null),
+            Seq(Row("c", 3), null),
+            Map("k" -> Row("d", 6), "n" -> null)
+          ),
+          Row(2, null, null, null, null, null, Seq(null), Seq(), Map()),
+          Row(
+            3,
+            Row(0, null),
+            Row(false, decimal("0.00"), java.sql.Date.valueOf("1970-01-01"), Seq(), Map()),
+            Row("", 0),
+            Row(Seq(), Map(), decimal("0"), Row("x", 0)),
+            Row(0, null),
+            Seq(Row(0, 0)),
+            Seq(Row("", 0)),
+            Map("" -> Row("", 0))
           )
         )
-      }
+      )
     }
   }
 

@@ -81,52 +81,10 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     under("json")(assert(batches.supportColumnarReads(batches.inputPartitions.head)))
   }
 
-  // against a stub, as CI runs no ClickHouse before 26.4
-  test("arrow does not read a nullable tuple from ClickHouse before 26.4, which does not send its NULLs") {
-    // the queries that reading `column` sends to a server of `version`, and how the read fails: the stub sends no data
-    def read(column: StructField, version: String): (Seq[String], String) =
-      ClickHouseServerStub.withServer(version) { server =>
-        val job = scanJob(SPLIT_STRATEGY_NONE).copy(node = server.node, readSchema = StructType(Seq(column)))
-        val scan = under("arrow")(batchScan(job))
-        val reader = scan.createColumnarReader(scan.inputPartitions.head)
-        val error = intercept[CHClientException](reader.next()).getMessage
-        // Spark ends the task of a failed read with both, and neither may send a query
-        reader.currentMetricsValues
-        reader.close()
-        (server.queries, error)
-      }
-
-    val tuple = new StructType().add("a", IntegerType)
-    val versionQuery = ClickHouseServerStub.VERSION_QUERY
-    val dataQuery = "SELECT `c` FROM `db`.`dist`"
-    Seq(
-      StructField("c", tuple),
-      StructField("c", ArrayType(tuple)),
-      StructField("c", MapType(IntegerType, tuple)),
-      StructField("c", new StructType().add("t", tuple), nullable = false)
-    ).foreach { column =>
-      val (queries, error) = read(column, "26.3.34.136")
-      assert(queries === Seq(versionQuery), column)
-      assert(
-        error.contains("Cannot read the nullable tuples in `c` with spark.clickhouse.read.format=arrow " +
-          "from ClickHouse before 26.4. This server runs 26.3.34.136,"),
-        error
-      )
-      assert(read(column, "26.4.1.1141")._1 === Seq(versionQuery, dataQuery), column)
-    }
-    // the version is only asked for when it matters
-    Seq(
-      StructField("c", IntegerType),
-      StructField("c", tuple, nullable = false),
-      StructField("c", ArrayType(tuple, containsNull = false)),
-      StructField("c", MapType(IntegerType, tuple, valueContainsNull = false))
-    ).foreach(column => assert(read(column, "26.3.34.136")._1 === Seq(dataQuery), column))
-  }
-
   // Spark asks a task for its metrics when it ends, also after its read failed
   test("a query that fails is sent once, in every read format") {
     Seq("json", "binary", "arrow").foreach { format =>
-      ClickHouseServerStub.withServer("26.4.1.1141", failsQueries = true) { server =>
+      ClickHouseServerStub.withFailingServer { server =>
         val job = scanJob(SPLIT_STRATEGY_NONE)
           .copy(node = server.node, readSchema = new StructType().add("c", IntegerType))
         val scan = under(format)(batchScan(job))

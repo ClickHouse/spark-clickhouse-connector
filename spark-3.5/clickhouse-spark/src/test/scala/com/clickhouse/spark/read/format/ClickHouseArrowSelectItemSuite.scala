@@ -77,17 +77,16 @@ class ClickHouseArrowSelectItemSuite extends AnyFunSuite {
       "mapApply((k2, v2) -> (toString(k2), arrayMap(x3 -> toString(x3), v2)), `c`)")
   }
 
-  test("a nullable tuple is selected as it is, or keeps its NULLs when its fields need a conversion") {
-    assert(select(new StructType().add("a", ShortType), nullable = true) === "`c`")
-    val tuple = new StructType().add("a", StringType)
-    assert(select(tuple, nullable = true) === "if(isNull(`c`), NULL, tuple(toString(tupleElement(`c`, 1))))")
+  test("a nullable tuple is sent with a first element that says whether it is NULL") {
+    val tuple = new StructType().add("a", ShortType)
+    assert(select(tuple, nullable = true) === "tuple(isNull(`c`), tupleElement(`c`, 1))")
+    assert(select(new StructType().add("a", StringType), nullable = true) ===
+      "tuple(isNull(`c`), toString(tupleElement(`c`, 1)))")
     // the tuple is nullable as an array element, a map value and a field of another tuple too
-    assert(select(ArrayType(tuple)) ===
-      "arrayMap(x0 -> if(isNull(x0), NULL, tuple(toString(tupleElement(x0, 1)))), `c`)")
+    assert(select(ArrayType(tuple)) === "arrayMap(x0 -> tuple(isNull(x0), tupleElement(x0, 1)), `c`)")
     assert(select(MapType(IntegerType, tuple)) ===
-      "mapApply((k0, v0) -> (k0, if(isNull(v0), NULL, tuple(toString(tupleElement(v0, 1))))), `c`)")
+      "mapApply((k0, v0) -> (k0, tuple(isNull(v0), tupleElement(v0, 1))), `c`)")
     assert(select(new StructType().add("n", ShortType).add("t", tuple)) ===
-      "tuple(tupleElement(`c`, 1), if(isNull(tupleElement(`c`, 2)), NULL, " +
-      "tuple(toString(tupleElement(tupleElement(`c`, 2), 1)))))")
+      "tuple(tupleElement(`c`, 1), tuple(isNull(tupleElement(`c`, 2)), tupleElement(tupleElement(`c`, 2), 1)))")
   }
 }

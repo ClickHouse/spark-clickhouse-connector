@@ -70,8 +70,8 @@ object ClickHouseArrowColumnVector {
   private def uint32(vector: UInt4Vector, rowId: Int): Long = vector.getDataBuffer.getInt(rowId * 4L) & 0xffffffffL
   private def int64(vector: BaseFixedWidthVector, rowId: Int): Long = vector.getDataBuffer.getLong(rowId * 8L)
 
-  /** The column that reads `vector` as `dataType`; `name` is the selected column, for the error. */
-  def apply(name: String, dataType: DataType, vector: ValueVector): ColumnVector = {
+  /** The column that reads `vector` as `dataType`, `nullable` or not; `name` is the selected column, for the error. */
+  def apply(name: String, dataType: DataType, nullable: Boolean, vector: ValueVector): ColumnVector = {
     if (vector.getField.getDictionary != null) {
       throw CHClientException(
         s"Column `$name` arrived dictionary-encoded, which read.format=arrow does not decode. " +
@@ -192,8 +192,8 @@ object ClickHouseArrowColumnVector {
           override def numNulls(): Int = v.getValueCount
           override def isNullAt(rowId: Int): Boolean = true
         }
-      case (ArrayType(elementType, _), v: ListVector) =>
-        val elements = apply(name, elementType, v.getDataVector)
+      case (ArrayType(elementType, containsNull), v: ListVector) =>
+        val elements = apply(name, elementType, containsNull, v.getDataVector)
         new ClickHouseArrowColumnVector(dataType, v) {
           override def getArray(rowId: Int): ColumnarArray =
             if (isNullAt(rowId)) null
@@ -202,10 +202,10 @@ object ClickHouseArrowColumnVector {
               new ColumnarArray(elements, start, v.getElementEndIndex(rowId) - start)
             }
         }
-      case (MapType(keyType, valueType, _), v: MapVector) =>
+      case (MapType(keyType, valueType, valueContainsNull), v: MapVector) =>
         val entries = v.getDataVector.asInstanceOf[StructVector]
-        val keys = apply(name, keyType, entries.getChildByOrdinal(0))
-        val values = apply(name, valueType, entries.getChildByOrdinal(1))
+        val keys = apply(name, keyType, nullable = false, entries.getChildByOrdinal(0))
+        val values = apply(name, valueType, valueContainsNull, entries.getChildByOrdinal(1))
         new ClickHouseArrowColumnVector(dataType, v) {
           override def getMap(rowId: Int): ColumnarMap =
             if (isNullAt(rowId)) null
@@ -214,11 +214,18 @@ object ClickHouseArrowColumnVector {
               new ColumnarMap(keys, values, start, v.getElementEndIndex(rowId) - start)
             }
         }
-      case (struct: StructType, v: StructVector) if struct.length == v.size =>
-        val children = struct.fields.zipWithIndex.map { case (field, ordinal) =>
-          apply(name, field.dataType, v.getChildByOrdinal(ordinal))
-        }
+      case (struct: StructType, v: StructVector) if !nullable && struct.length == v.size =>
+        val children = structChildren(name, struct, v, first = 0)
         new ClickHouseArrowColumnVector(dataType, v) {
+          override def getChild(ordinal: Int): ColumnVector = children(ordinal)
+        }
+      case (struct: StructType, v: StructVector) if nullable && struct.length + 1 == v.size =>
+        val isNull = v.getChildByOrdinal(0).asInstanceOf[UInt1Vector] // see ClickHouseArrowQuery.selectItem
+        val children = structChildren(name, struct, v, first = 1)
+        new ClickHouseArrowColumnVector(dataType, v) {
+          override def hasNull: Boolean = numNulls() > 0
+          override def numNulls(): Int = (0 until v.getValueCount).count(isNullAt)
+          override def isNullAt(rowId: Int): Boolean = uint8(isNull, rowId) == 1
           override def getChild(ordinal: Int): ColumnVector = children(ordinal)
         }
       case _ =>
@@ -228,6 +235,12 @@ object ClickHouseArrowColumnVector {
         )
     }
   }
+
+  // the columns of a struct's fields, the first of which is child `first` of the vector
+  private def structChildren(name: String, struct: StructType, vector: StructVector, first: Int): Array[ColumnVector] =
+    struct.fields.zipWithIndex.map { case (field, ordinal) =>
+      apply(name, field.dataType, field.nullable, vector.getChildByOrdinal(first + ordinal))
+    }
 
   /**
    * A JSON or Variant column, which ClickHouse sends as JSON text. Spark takes a variant from two binary children:
