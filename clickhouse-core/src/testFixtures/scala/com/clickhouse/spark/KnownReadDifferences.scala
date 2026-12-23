@@ -17,10 +17,11 @@ package com.clickhouse.spark
 /**
  * What a read format gets wrong today. The tests of these columns are pending, and fail once a column reads right.
  *
- * The current state, to change together with the list below. An indented row is an exception to the row above it.
+ * The table is only about reads: what Spark gets from ClickHouse with each `spark.clickhouse.read.format`. An indented
+ * row is an exception to the row above it. Change the table together with the list below.
  *
  * {{{
- * Type                                           json                      binary
+ * ClickHouse type                                read.format=json          read.format=binary
  * ---------------------------------------------  ------------------------  ------------------------------
  * Bool, Float*, Int* and UInt* up to 38 digits   works                     works
  *   NaN and infinity                             0, or NULL in a Nullable  works
