@@ -57,6 +57,9 @@ package com.clickhouse.spark
  * }}}
  *
  * Reading a column that is not supported fails with its name and type, the rest of its table works.
+ *
+ * The tests don't use the published jar. With it, binary fails for every table on Spark 3.5 (#636), and for JSON and
+ * Variant columns on Spark 4.x (#648).
  */
 object KnownReadDifferences {
 

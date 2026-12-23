@@ -18,7 +18,7 @@ import com.fasterxml.jackson.databind.{DeserializationFeature, JsonNode, ObjectM
 import com.fasterxml.jackson.databind.node.TextNode
 
 import java.math.{BigDecimal => JBigDecimal}
-import java.nio.charset.StandardCharsets.ISO_8859_1
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.time.temporal.ChronoUnit.MICROS
 import java.time.{Duration, LocalDate, LocalDateTime, Period, ZoneId}
 import scala.collection.JavaConverters._
@@ -77,7 +77,8 @@ object TypeTables {
   private val double = SparkType("double")(_.toDouble)
   private def decimal(precision: Int, scale: Int) = SparkType(s"decimal($precision,$scale)")(new JBigDecimal(_))
   private val string = SparkType("string")(identity)
-  private val binary = SparkType("binary")(_.getBytes(ISO_8859_1)) // one character is one byte
+  private val binary = SparkType("binary")(_.getBytes(UTF_8))
+  private val bytes = SparkType("binary")(_.getBytes(ISO_8859_1)) // one character is one byte
   private val date = SparkType("date")(LocalDate.parse(_))
   private def timestamp(zone: String = "UTC") = SparkType("timestamp") { text =>
     LocalDateTime.parse(text.replace(' ', 'T')).atZone(ZoneId.of(zone)).toInstant.truncatedTo(MICROS)
@@ -125,6 +126,7 @@ object TypeTables {
     scalar("string", "String", string, "", "it's \"quoted\" \\ 世界 🎉\n", "z" * 10000),
     scalar("low_cardinality", "LowCardinality(String)", string, "", "héllo", "zz"),
     scalar("fixed_string", "FixedString(4)", binary, "\u0000\u0000\u0000\u0000", "ab\u0000\u0000", "zzzz"),
+    scalar("fixed_string_multi_byte", "FixedString(8)", binary, "éééé", "日本ab", "🎉🎉"),
     scalar("uuid", "UUID", string, "00000000-0000-0000-0000-000000000000", "61f0c404-5cb3-11e7-907b-a6006ad3dba0", "ffffffff-ffff-ffff-ffff-ffffffffffff"),
     scalar("ipv4", "IPv4", string, "0.0.0.0", "192.168.1.1", "255.255.255.255"),
     scalar("ipv6", "IPv6", string, "::", "2001:db8::1", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
@@ -137,7 +139,7 @@ object TypeTables {
   private val scalarsNotInJson = Seq(
     scalar("float32_nan_inf", "Float32", float, "-Infinity", "NaN", "Infinity"),
     scalar("float64_nan_inf", "Float64", double, "-Infinity", "NaN", "Infinity"),
-    scalar("fixed_string_not_utf8", "FixedString(4)", binary, "\u0080\u0080\u0080\u0080", "a\u00FE\u00C3\u0028", "\u00FF\u00FF\u00FF\u00FF"),
+    scalar("fixed_string_not_utf8", "FixedString(4)", bytes, "\u0080\u0080\u0080\u0080", "a\u00FE\u00C3\u0028", "\u00FF\u00FF\u00FF\u00FF"),
     scalar("interval_year", "IntervalYear", SparkType("interval year")(n => Period.ofYears(n.toInt)), "-1", "0", "1"),
     scalar("interval_month", "IntervalMonth", SparkType("interval month")(n => Period.ofMonths(n.toInt)), "-1", "0", "1"),
     scalar("interval_day", "IntervalDay", SparkType("interval day")(n => Duration.ofDays(n.toLong)), "-1", "0", "1"),
@@ -335,7 +337,7 @@ object TypeTables {
   private def toSql(value: Any): String = value match {
     case null => "NULL"
     case Scalar(text, _: Number | _: java.lang.Boolean | _: Period | _: Duration) => text
-    case Scalar(text, _: Array[Byte]) => text.map(char => f"\\x${char.toInt}%02X").mkString("'", "", "'")
+    case Scalar(_, bytes: Array[Byte]) => bytes.map(byte => f"\\x$byte%02X").mkString("'", "", "'")
     case Scalar(text, _) => quote(text)
     case items: Seq[_] => items.map(toSql).mkString("[", ", ", "]")
     case entries: Map[_, _] => entries.map { case (k, v) => s"${toSql(k)}: ${toSql(v)}" }.mkString("{", ", ", "}")
