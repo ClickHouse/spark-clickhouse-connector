@@ -224,9 +224,6 @@ class ClickHouseBatchScan(
 
   private var runtimeFilters: Array[Filter] = Array.empty
 
-  // read once, here: Spark runs a DataFrame's plan again as it is, whatever the conf says by then
-  private val format: String = scanJob.readOptions.format
-
   // the scan doubles as the reader factory shipped to every task; the split stays on the driver
   @transient lazy val taskSplit: TaskSplit = new TaskSplitPlanner(scanJob, tableColumns, defaultParallelism).plan()
 
@@ -270,7 +267,7 @@ class ClickHouseBatchScan(
     // may run more than once per scan (e.g. AQE reuse); the sink reports each table once
     // never runs on executors, where the @transient sink would be null; Option is just-in-case
     Option(userAnalytics).foreach(
-      _.reportJobRun(UserAnalyticsEvents.readEvent(scanJob, format), scanJob.readOptions.sendAnonymousUsageStats)
+      _.reportJobRun(UserAnalyticsEvents.readEvent(scanJob), scanJob.readOptions.sendAnonymousUsageStats)
     )
     this
   }
@@ -279,6 +276,7 @@ class ClickHouseBatchScan(
     scanJob.copy(filters = scanJob.filters ++ compilePushedFilters(runtimeFilters.toSeq))
 
   override def createReader(_partition: InputPartition): PartitionReader[InternalRow] = {
+    val format = scanJob.readOptions.format
     val partition = _partition.asInstanceOf[ClickHouseInputPartition]
     format match {
       case "json" => new ClickHouseJsonReader(finalScanJob, partition)
@@ -288,7 +286,7 @@ class ClickHouseBatchScan(
   }
 
   // arrow is read in column batches, the other formats in rows
-  private def readsArrow: Boolean = format == "arrow"
+  private def readsArrow: Boolean = scanJob.readOptions.format == "arrow"
 
   override def supportColumnarReads(partition: InputPartition): Boolean = readsArrow
 

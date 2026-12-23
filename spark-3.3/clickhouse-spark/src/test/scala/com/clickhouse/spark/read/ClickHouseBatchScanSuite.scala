@@ -85,9 +85,11 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
   test("a query that fails is sent once, in every read format") {
     Seq("json", "binary", "arrow").foreach { format =>
       ClickHouseServerStub.withFailingServer { server =>
-        val job = scanJob(SPLIT_STRATEGY_NONE)
-          .copy(node = server.node, readSchema = new StructType().add("c", IntegerType))
-        val scan = under(format)(batchScan(job))
+        val scan = under(format) {
+          val job = scanJob(SPLIT_STRATEGY_NONE)
+            .copy(node = server.node, readSchema = new StructType().add("c", IntegerType))
+          batchScan(job)
+        }
         val partition = scan.inputPartitions.head
         val reader =
           if (scan.supportColumnarReads(partition)) scan.createColumnarReader(partition)

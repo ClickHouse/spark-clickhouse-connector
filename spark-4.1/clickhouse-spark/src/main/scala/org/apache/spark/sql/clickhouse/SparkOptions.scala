@@ -63,7 +63,8 @@ class ReadOptions(_options: JMap[String, String]) extends SparkOptions {
   def compressionCodec: ClickHouseCompression =
     ClickHouseCompression.fromEncoding(eval(READ_COMPRESSION_CODEC.key, READ_COMPRESSION_CODEC))
 
-  def format: String =
+  // a val: the plan is made for this format, and Spark may run it again after the conf changed
+  val format: String =
     eval(READ_FORMAT.key, READ_FORMAT)
 
   def runtimeFilterEnabled: Boolean =
