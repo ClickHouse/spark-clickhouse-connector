@@ -100,7 +100,23 @@ class SQLHelperSuite extends AnyFunSuite with SQLHelper {
 
   test("IN without timestamps is unchanged") {
     assert(compile(In("id", Array[Any](1, 2, 3))) === Some("`id` IN (1,2,3)"))
-    assert(compile(In("s", Array[Any]("a", "b'c"))) === Some("`s` IN ('a','b''c')"))
+    assert(compile(In("s", Array[Any]("a", "b'c"))) === Some("`s` IN ('a','b\\'c')"))
+  }
+
+  test("string literals escape quotes and backslashes") {
+    assert(compile(EqualTo("s", "it's")) === Some("""`s` = 'it\'s'"""))
+    assert(compile(EqualTo("s", """C:\""")) === Some("""`s` = 'C:\\'"""))
+    assert(compile(EqualTo("s", """\' OR 1=1)) --""")) === Some("""`s` = '\\\' OR 1=1)) --'"""))
+    assert(compile(In("s", Array[Any]("""a\b""", "c'd"))) === Some("""`s` IN ('a\\b','c\'d')"""))
+  }
+
+  test("startsWith, endsWith and contains match their value literally") {
+    assert(compile(StringStartsWith("s", "abc")) === Some("`s` LIKE 'abc%'"))
+    assert(compile(StringStartsWith("s", "a_")) === Some("""`s` LIKE 'a\\_%'"""))
+    assert(compile(StringEndsWith("s", "50%")) === Some("""`s` LIKE '%50\\%'"""))
+    assert(compile(StringContains("s", "it's")) === Some("""`s` LIKE '%it\'s%'"""))
+    // a trailing backslash must not escape the wildcard after it
+    assert(compile(StringStartsWith("s", """C:\""")) === Some("""`s` LIKE 'C:\\\\%'"""))
   }
 
   test("Date literal stays a calendar date") {

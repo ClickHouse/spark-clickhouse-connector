@@ -31,8 +31,13 @@ trait SQLHelper {
     case t => s"`$t`"
   }
 
-  // null => null, ' => ''
-  def escapeSql(value: String): String = StringUtils.replace(value, "'", "''")
+  // null => null, \ => \\, ' => \'
+  def escapeSql(value: String): String =
+    StringUtils.replace(StringUtils.replace(value, "\\", "\\\\"), "'", "\\'")
+
+  // The text of a LIKE pattern that matches `value` itself. The pattern is escaped first, then the literal that
+  // holds it, so a backslash in `value` becomes four.
+  private def escapeLike(value: String): String = escapeSql(value.replaceAll("([\\\\%_])", "\\\\$1"))
 
   def compileValue(value: Any): Any = value match {
     case string: String => s"'${escapeSql(string)}'"
@@ -95,9 +100,9 @@ trait SQLHelper {
     case GreaterThanOrEqual(attr, value) => s"${quoted(attr)} >= ${compileValue(value)}"
     case IsNull(attr) => s"${quoted(attr)} IS NULL"
     case IsNotNull(attr) => s"${quoted(attr)} IS NOT NULL"
-    case StringStartsWith(attr, value) => s"${quoted(attr)} LIKE '$value%'"
-    case StringEndsWith(attr, value) => s"${quoted(attr)} LIKE '%$value'"
-    case StringContains(attr, value) => s"${quoted(attr)} LIKE '%$value%'"
+    case StringStartsWith(attr, value) => s"${quoted(attr)} LIKE '${escapeLike(value)}%'"
+    case StringEndsWith(attr, value) => s"${quoted(attr)} LIKE '%${escapeLike(value)}'"
+    case StringContains(attr, value) => s"${quoted(attr)} LIKE '%${escapeLike(value)}%'"
     case In(attr, value) if value.isEmpty => s"CASE WHEN ${quoted(attr)} IS NULL THEN NULL ELSE FALSE END"
     // a timestamp that a `DateTime` literal cannot hold exactly is left to Spark, see compileInValue
     case In(_, value) if !pushableIn(value) => null
