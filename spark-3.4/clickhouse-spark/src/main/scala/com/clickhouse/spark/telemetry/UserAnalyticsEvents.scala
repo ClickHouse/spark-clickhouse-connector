@@ -28,13 +28,13 @@ object UserAnalyticsEvents {
   // Spark's StreamExecution.QUERY_ID_KEY: set on the thread running each micro-batch, `foreachBatch` included
   private val STREAMING_QUERY_ID = "sql.streaming.queryId"
 
-  def readEvent(scanJob: ScanJobDescription, format: String): UserAnalyticsEvent =
+  def readEvent(scanJob: ScanJobDescription): UserAnalyticsEvent =
     event(
       UserAnalyticsEvent.EVENT_READ,
       scanJob.node,
       scanJob.tableSpec.uuid,
       scanJob.tableSpec.engine,
-      format,
+      scanJob.readOptions.format,
       scanJob.readOptions.convertDistributedToLocal,
       readSplitStrategy = Some(scanJob.readOptions.taskSplitStrategy.name)
     )
