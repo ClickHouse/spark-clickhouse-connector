@@ -71,7 +71,10 @@ class NodeClientSuite extends AnyFunSuite with LogCaptureHelper {
   }
 
   /** Runs `f` with a client of a local HTTP server that answers every request with `handler`. */
-  private def withStubServer(queryTimeoutMs: Long)(handler: HttpExchange => Unit)(f: NodeClient => Unit): Unit = {
+  private def withStubServer(
+    queryTimeoutMs: Long,
+    options: util.Map[String, String] = util.Collections.emptyMap()
+  )(handler: HttpExchange => Unit)(f: NodeClient => Unit): Unit = {
     val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     server.createContext(
       "/",
@@ -83,7 +86,8 @@ class NodeClientSuite extends AnyFunSuite with LogCaptureHelper {
     )
     server.start()
     try {
-      val client = NodeClient(NodeSpec("127.0.0.1", Some(server.getAddress.getPort)), queryTimeoutMs)
+      val nodeSpec = NodeSpec("127.0.0.1", Some(server.getAddress.getPort), options = options)
+      val client = NodeClient(nodeSpec, queryTimeoutMs)
       try f(client)
       finally client.close()
     } finally server.stop(0)
@@ -109,6 +113,22 @@ class NodeClientSuite extends AnyFunSuite with LogCaptureHelper {
           assert(elapsedMs < 5000, s"the query blocked the caller for ${elapsedMs}ms")
         }
       finally releaseResponse.countDown()
+    }
+  }
+
+  test("the async option does not turn off the query timeout") {
+    val releaseResponse = new CountDownLatch(1)
+    withStubServer(queryTimeoutMs = 200, options = util.Collections.singletonMap("async", "false")) { exchange =>
+      releaseResponse.await(10, TimeUnit.SECONDS)
+      exchange.sendResponseHeaders(200, -1)
+    } { client =>
+      try {
+        Seq(Map.empty[String, String], Map("async" -> "false")).foreach { settings =>
+          val error = intercept[CHClientException](client.queryAndCheck("SELECT sleep(3)", "JSONEachRow", settings))
+          assert(error.getCause.isInstanceOf[TimeoutException])
+        }
+        assert(!client.ping())
+      } finally releaseResponse.countDown()
     }
   }
 

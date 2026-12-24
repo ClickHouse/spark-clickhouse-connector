@@ -108,10 +108,10 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     // unless `ignore_unknown_config_key=true`, in which case it warns and drops them. Set before
     // `setOptions` so a user can still opt into strict validation.
     .setOption("ignore_unknown_config_key", "true")
-    // Otherwise the request runs on the calling thread, before the query timeout starts
-    .useAsyncRequests(true)
     .setSharedOperationExecutor(NodeClient.queryExecutor)
     .setOptions(nodeSpec.options)
+    // Otherwise the request runs on the calling thread, before the query timeout starts
+    .useAsyncRequests(true)
     .setClientName(userAgent)
     .addEndpoint(createClickHouseURL(nodeSpec))
     .build()
@@ -255,10 +255,14 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
   }
 
   private def executeQuery(sql: String, querySettings: QuerySettings): QueryResponse = {
+    querySettings.setOption(ClientConfigProperties.ASYNC_OPERATIONS.getKey, true)
     val future = client.query(sql, querySettings)
     def cancel(): Unit = {
-      client.cancelTransportRequest(querySettings.getQueryId)
-      future.thenAccept(response => response.close())
+      Try(client.cancelTransportRequest(querySettings.getQueryId)).failed.foreach { ex =>
+        log.warn(s"Failed to cancel query ${querySettings.getQueryId}", ex)
+      }
+      // Closing a response reads the rest of its body, which can block
+      future.thenAcceptAsync(response => response.close(), NodeClient.queryExecutor)
     }
     try future.get(queryTimeoutMs, TimeUnit.MILLISECONDS)
     catch {
