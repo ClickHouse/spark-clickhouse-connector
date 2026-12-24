@@ -41,8 +41,8 @@ abstract class ClickHouseArrowWriterSuite extends ClickHouseWriterTestBase {
             .writeTo(s"$actualDb.$actualTbl").append()
           withNodeClient() { client =>
             val stored =
-              client.syncQueryAndCheckOutputJSONEachRow(s"SELECT toString(value) AS v FROM $actualDb.$actualTbl")
-            assert(stored.records.map(_.get("v").asText) === Seq(document("2026-12-16 13:32:47.736")))
+              queryJSONEachRow(client, s"SELECT toString(value) AS v FROM $actualDb.$actualTbl")
+            assert(stored.map(_.get("v").asText) === Seq(document("2026-12-16 13:32:47.736")))
           }
       }
 

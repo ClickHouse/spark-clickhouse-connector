@@ -48,16 +48,14 @@ import java.util
 
 object ClickHouseBinaryReader extends SQLConfHelper {
   private val jsonMapper = new ObjectMapper()
-  private val jsonFactory = new com.fasterxml.jackson.core.JsonFactory()
 
   private def buildVariantFromValue(value: Any): org.apache.spark.unsafe.types.VariantVal = {
     if (value == null) {
       return null
     }
-    val jsonString = jsonMapper.writeValueAsString(value)
-    val parser = jsonFactory.createParser(jsonString)
-    parser.nextToken()
-    val variant = VariantBuilder.parseJson(parser, false)
+    // Pass Spark the JSON text, not a Jackson parser: the runtime jars relocate Jackson, and Spark has no parseJson
+    // that takes the relocated JsonParser (#648).
+    val variant = VariantBuilder.parseJson(jsonMapper.writeValueAsString(value), false)
     new org.apache.spark.unsafe.types.VariantVal(variant.getValue, variant.getMetadata)
   }
 

@@ -324,3 +324,25 @@ String getProjectVersion() {
 
 apply from: file("spark-$spark_binary_version/build.gradle")
 apply from: "deploy.gradle"
+
+// spark-submit and Databricks put Spark's own jars before the connector jar, so a dependency the
+// connector bundles without relocating loses to the version Spark ships. Load the IT classpath in
+// the connector last too, or a conflict like #636 passes CI and fails for users. This approximates
+// spark-submit rather than reproducing it: test-only jars also come first, and Gradle resolves Spark's
+// dependencies to its own versions (Guava 16 here, where Spark 3.x ships 14). clickhouse-jdbc-all is
+// only there for the test container's health check; it carries its own unrelocated
+// com.clickhouse.client.api and com.clickhouse.data classes, so it goes after the connector jar,
+// or its copy of the client would hide the connector's.
+project(":clickhouse-spark-it-${spark_binary_version}_$scala_binary_version") {
+    tasks.withType(Test).configureEach { Test t ->
+        def original = t.classpath
+        def isConnector = { File f -> f.name.startsWith("clickhouse-spark-runtime-") }
+        def isJdbc = { File f -> f.name.startsWith("clickhouse-jdbc-") }
+        t.classpath = files({
+            def entries = original.files
+            entries.findAll { !isConnector(it) && !isJdbc(it) } +
+                    entries.findAll(isConnector) +
+                    entries.findAll(isJdbc)
+        }).builtBy(original)
+    }
+}
