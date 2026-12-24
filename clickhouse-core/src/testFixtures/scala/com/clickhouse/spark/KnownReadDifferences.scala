@@ -47,10 +47,13 @@ package com.clickhouse.spark
  *   path of type Date, DateTime or Enum         works                fails                           works
  *   text that looks like a date or time         works                fails                           works
  *   keys "a" and "a.b" in one document          "a" is lost          works                           fails
+ *   Float path that holds NaN or infinity       null                 works                           null
  * JSON on Spark 3.x                             empty string (#639)  text of a Java object (#639)    works
  *   keys "a" and "a.b" in one document          empty string (#639)  text of a Java object (#639)    "a" twice in text
+ *   Float path that holds NaN or infinity       empty string (#639)  text of a Java object (#639)    null
  * Variant on Spark 4.x                          works                works                           works
  *   NULL                                        fails                fails                           fails
+ *   NaN or infinity                             fails                works                           fails
  *   array                                       works                becomes an object               works
  *   named Tuple                                 works                becomes an array                works
  *   Date, DateTime or Enum                      works                fails                           works
@@ -86,6 +89,7 @@ object KnownReadDifferences {
     every("a NULL Variant fails", "variant_types.nullable_.*"),
     every("a Decimal of more than 38 digits makes the whole table unreadable (#638)", "unsupported_decimal_76_10.*"),
 
+    json("NaN and infinity are null in a JSON path and fail in a Variant", "(json_types.path|variant_types.variant)_.*_nan_inf"),
     json("NaN and infinity become 0, or NULL in a Nullable", ".*_nan_inf"),
     json("a Decimal is rounded to about 16 digits, or fails", ".*decimal(64|128)"),
     json("DateTime('<zone>') is shifted (#615)", "(plain|nullable|nested)_types.*(tokyo|new_york)"),
@@ -101,7 +105,8 @@ object KnownReadDifferences {
     binary("nested objects are flattened to a.b in JSON", "json_types.document_nested_objects"),
     binary("a named Tuple loses its names in Variant", "variant_types.variant_tuples"),
 
-    arrow("ClickHouse sends the key a twice in JSON that also has the key a.b", "json_types.document_dotted_keys")
+    arrow("ClickHouse sends the key a twice in JSON that also has the key a.b", "json_types.document_dotted_keys"),
+    arrow("NaN and infinity are null in a JSON path and fail in a Variant", "(json_types.path|variant_types.variant)_.*_nan_inf")
   )
   // format: on
 

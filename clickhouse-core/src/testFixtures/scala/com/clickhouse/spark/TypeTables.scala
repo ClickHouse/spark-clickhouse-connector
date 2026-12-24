@@ -135,10 +135,14 @@ object TypeTables {
     scalar("enum16", "Enum16('low' = -32768, 'mid' = 0, 'high' = 32767)", string, "low", "mid", "high")
   )
 
+  /** The same for NaN and infinity, which JSON has no number for: Spark prints them as text. */
+  private val nanAndInfinity = Seq(
+    scalar("float32_nan_inf", "Float32", float, "-Infinity", "NaN", "Infinity"),
+    scalar("float64_nan_inf", "Float64", double, "-Infinity", "NaN", "Infinity")
+  )
+
   /** The same for values that a JSON document can't hold. */
   private val scalarsNotInJson = Seq(
-    scalar("float32_nan_inf", "Float32", float, "-Infinity", "NaN", "Infinity"),
-    scalar("float64_nan_inf", "Float64", double, "-Infinity", "NaN", "Infinity"),
     scalar("fixed_string_not_utf8", "FixedString(4)", bytes, "\u0080\u0080\u0080\u0080", "a\u00FE\u00C3\u0028", "\u00FF\u00FF\u00FF\u00FF"),
     scalar("interval_year", "IntervalYear", SparkType("interval year")(n => Period.ofYears(n.toInt)), "-1", "0", "1"),
     scalar("interval_month", "IntervalMonth", SparkType("interval month")(n => Period.ofMonths(n.toInt)), "-1", "0", "1"),
@@ -187,7 +191,7 @@ object TypeTables {
   )
   // format: on
 
-  private val everyScalar = scalars ++ scalarsNotInJson
+  private val everyScalar = scalars ++ nanAndInfinity ++ scalarsNotInJson
   private val flatObjects = documents.head
   private val int32 = scalar("int32", "Int32", int, "1", "2", "3")
   private val namedTuple =
@@ -234,6 +238,7 @@ object TypeTables {
       scalars.map(typedPath) ++
         scalars.map(c => typedPath(nullable(c))) ++
         scalars.map(c => typedPath(array(c))) ++
+        nanAndInfinity.map(typedPath) ++
         documents ++
         Seq(nullable(flatObjects))
     ),
@@ -245,6 +250,7 @@ object TypeTables {
     TypeTable(
       "variant_types",
       scalars.map(variant) ++
+        nanAndInfinity.map(variant) ++
         mixedVariants ++
         Seq(
           withNullRow(mixedVariants.head),
@@ -354,10 +360,12 @@ object TypeTables {
   private def toJson(value: Any, quoteNumbers: Boolean): String = value match {
     case null => "null"
     case Scalar(_, boolean: java.lang.Boolean) => boolean.toString
-    case Scalar(_, number: Number) if !quoteNumbers => number.toString
+    case Scalar(_, number: Number) if !quoteNumbers && isFinite(number) => number.toString
     case Scalar(text, _) => new TextNode(text).toString
     case items: Seq[_] => items.map(toJson(_, quoteNumbers)).mkString("[", ", ", "]")
   }
+
+  private def isFinite(number: Number): Boolean = !number.doubleValue.isNaN && !number.doubleValue.isInfinite
 
   private def quote(text: String): String = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
