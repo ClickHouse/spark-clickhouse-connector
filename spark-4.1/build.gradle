@@ -64,6 +64,11 @@ project(":clickhouse-spark-runtime-${spark_binary_version}_$scala_binary_version
         zip64=true
         archiveClassifier=null
 
+        // client-v2-all bundles Guava 33 unrelocated. Spark 4 ships a new enough Guava, but relocating keeps
+        // the client on its own copy whatever comes first on the classpath, as on Spark 3.x (#636).
+        relocate "com.google.common", "com.clickhouse.spark.shaded.guava.common"
+        relocate "com.google.thirdparty", "com.clickhouse.spark.shaded.guava.thirdparty"
+
         // Relocate Jackson classes to avoid conflicts with external versions (e.g., from Databricks Hudi)
         // This ensures we use our bundled Jackson version and prevents class conflicts.
         relocate "com.fasterxml.jackson", "com.clickhouse.spark.shaded.jackson"

@@ -55,6 +55,11 @@ project(":clickhouse-spark-runtime-${spark_binary_version}_$scala_binary_version
         zip64=true
         archiveClassifier=null
 
+        // client-v2-all bundles Guava 33 unrelocated; Spark 3.x puts its own Guava 14 first, and the
+        // client then fails with NoSuchMethodError (#636). Relocate it so the client always gets its own.
+        relocate "com.google.common", "com.clickhouse.spark.shaded.guava.common"
+        relocate "com.google.thirdparty", "com.clickhouse.spark.shaded.guava.thirdparty"
+
         mergeServiceFiles()
     }
 
