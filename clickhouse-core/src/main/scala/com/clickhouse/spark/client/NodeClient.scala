@@ -14,14 +14,14 @@
 
 package com.clickhouse.spark.client
 
-import com.clickhouse.client.api.{Client, ServerException}
+import com.clickhouse.client.api.{Client, ClientConfigProperties, ServerException}
 import com.clickhouse.client.api.insert.{InsertResponse, InsertSettings}
 import com.clickhouse.client.api.query.{QueryResponse, QuerySettings}
 import com.clickhouse.data.ClickHouseFormat
 import com.clickhouse.shaded.org.apache.commons.io.IOUtils
 import com.clickhouse.spark.Logging
 
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{ExecutionException, ExecutorService, Executors, ThreadFactory, TimeUnit, TimeoutException}
 import com.clickhouse.spark.exception.{CHClientException, CHException, CHServerException}
 import com.clickhouse.spark.format.{
   JSONCompactEachRowWithNamesAndTypesSimpleOutput,
@@ -43,6 +43,15 @@ object NodeClient {
 
   def apply(node: NodeSpec, queryTimeoutMs: Long = DEFAULT_QUERY_TIMEOUT_MS): NodeClient =
     new NodeClient(node, queryTimeoutMs)
+
+  // clickhouse-java's own executor uses non-daemon threads, which delay the exit of the JVM
+  private lazy val queryExecutor: ExecutorService = Executors.newCachedThreadPool(new ThreadFactory {
+    override def newThread(r: Runnable): Thread = {
+      val thread = new Thread(r, "clickhouse-query")
+      thread.setDaemon(true)
+      thread
+    }
+  })
 }
 
 class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAULT_QUERY_TIMEOUT_MS)
@@ -99,7 +108,10 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     // unless `ignore_unknown_config_key=true`, in which case it warns and drops them. Set before
     // `setOptions` so a user can still opt into strict validation.
     .setOption("ignore_unknown_config_key", "true")
+    .setSharedOperationExecutor(NodeClient.queryExecutor)
     .setOptions(nodeSpec.options)
+    // Otherwise the request runs on the calling thread, before the query timeout starts
+    .useAsyncRequests(true)
     .setClientName(userAgent)
     .addEndpoint(createClickHouseURL(nodeSpec))
     .build()
@@ -172,6 +184,7 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     insertSettings.setDatabase(database)
     // TODO: check what type of compression is supported by the client v2
     insertSettings.compressClientRequest(true)
+    insertSettings.setOption(ClientConfigProperties.ASYNC_OPERATIONS.getKey, false)
     val payload: Array[Byte] = readAllBytes(data)
     val is: InputStream = new ByteArrayInputStream("".getBytes())
     Try(client.insert(
@@ -200,7 +213,7 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     querySettings.setFormat(clickHouseFormat)
     querySettings.setQueryId(queryId)
     settings.foreach { case (k, v) => querySettings.setOption(k, v) }
-    Try(client.query(sql, querySettings).get(queryTimeoutMs, TimeUnit.MILLISECONDS)) match {
+    Try(executeQuery(sql, querySettings)) match {
       case Success(response: QueryResponse) => Right(deserializer(response.getInputStream))
       case Failure(se: ServerException) => Left(CHServerException(se.getCode, se.getMessage, Some(nodeSpec), Some(se)))
       case Failure(ex: Exception) => Left(CHClientException(ex.getMessage, Some(nodeSpec), Some(ex)))
@@ -234,10 +247,32 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     querySettings.setQueryId(queryId)
     settings.foreach { case (k, v) => querySettings.setOption(k, v) }
 
-    Try(client.query(sql, querySettings).get(queryTimeoutMs, TimeUnit.MILLISECONDS)) match {
+    Try(executeQuery(sql, querySettings)) match {
       case Success(response: QueryResponse) => response
       case Failure(se: ServerException) => throw CHServerException(se.getCode, se.getMessage, Some(nodeSpec), Some(se))
       case Failure(ex: Exception) => throw CHClientException(ex.getMessage, Some(nodeSpec), Some(ex))
+    }
+  }
+
+  private def executeQuery(sql: String, querySettings: QuerySettings): QueryResponse = {
+    querySettings.setOption(ClientConfigProperties.ASYNC_OPERATIONS.getKey, true)
+    val future = client.query(sql, querySettings)
+    def cancel(): Unit = {
+      Try(client.cancelTransportRequest(querySettings.getQueryId)).failed.foreach { ex =>
+        log.warn(s"Failed to cancel query ${querySettings.getQueryId}", ex)
+      }
+      // Closing a response reads the rest of its body, which can block
+      future.thenAcceptAsync(response => response.close(), NodeClient.queryExecutor)
+    }
+    try future.get(queryTimeoutMs, TimeUnit.MILLISECONDS)
+    catch {
+      case ex: ExecutionException if ex.getCause != null => throw ex.getCause
+      case ex: InterruptedException =>
+        cancel()
+        throw ex
+      case _: TimeoutException =>
+        cancel()
+        throw new TimeoutException(s"Query ${querySettings.getQueryId} got no response within $queryTimeoutMs ms")
     }
   }
 
