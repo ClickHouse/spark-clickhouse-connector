@@ -201,7 +201,7 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
    */
   private case class KnownDifference(
     cause: String,
-    since: (Int, Int),
+    since: String,
     matches: String => Boolean,
     symptom: String => Boolean,
     scenarios: Set[String] = Set.empty
@@ -213,20 +213,20 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
     KnownDifference(
       s"the native Arrow reader parses String -> JSON with default settings, so ISO 8601 with Z or an offset " +
         s"fails ($arrowIssue)",
-      since = (26, 7),
+      since = "26.7",
       matches = _.matches(""".*DateTime.* <- .*T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})".*"""),
       symptom = _.contains("but the connector write failed: Code: 117.")
     ),
     KnownDifference(
       s"the native Arrow reader does not infer an ISO 8601 string with Z on an untyped path as DateTime64 " +
         s"($arrowIssue)",
-      since = (26, 7),
+      since = "26.7",
       matches = _.matches("""<untyped> <- "[0-9-]+T[0-9:.]+Z""""),
       symptom = _.contains("but the connector stored String ")
     ),
     KnownDifference(
       s"the native Arrow reader ignores input_format_read_datetime_number_as_raw_value ($arrowIssue)",
-      since = (26, 8),
+      since = "26.8",
       matches = Set("DateTime64(3, 'UTC') <- 1797427967", "DateTime64(3, 'UTC') <- 1797427967736"),
       symptom = p =>
         p.endsWith("but the connector stored 2026-12-16 13:32:47.000") ||
@@ -246,14 +246,6 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
   private def serverHasSetting(name: String): Boolean =
     queryStrings(s"SELECT count() AS c FROM system.settings WHERE name = ${sqlString(name)}")
       .exists(json => org.apache.spark.sql.clickhouse.TestUtils.om.readTree(json).get("c").asText.toLong > 0)
-
-  /** Major and minor version of the running server; the image tag can be `latest` or `head`. */
-  private lazy val serverVersion: (Int, Int) = {
-    val version = queryStrings("SELECT version() AS v")
-      .map(json => org.apache.spark.sql.clickhouse.TestUtils.om.readTree(json).get("v").asText).head
-    val parts = version.split('.')
-    (parts(0).toInt, parts(1).toInt)
-  }
 
   /** Types older supported images may lack; any other type the server refuses fails the test. */
   private val optionalTypes = Set("Time", "Time64(3)")
@@ -401,7 +393,7 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
         }
 
         val known = knownDifferences.filter { k =>
-          Ordering.Tuple2[Int, Int].gteq(serverVersion, k.since) &&
+          serverVersion.isNewerOrEqualTo(k.since) &&
           (k.scenarios.isEmpty || k.scenarios.contains(scenario.name))
         }
         def causeOf(label: String, problem: String): Option[String] =
