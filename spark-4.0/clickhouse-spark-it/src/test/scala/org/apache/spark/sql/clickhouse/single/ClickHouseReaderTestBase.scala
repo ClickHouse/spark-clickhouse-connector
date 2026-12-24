@@ -30,7 +30,7 @@ import scala.collection.mutable
 import scala.util.Try
 
 /**
- * Shared test cases for both JSON and Binary readers.
+ * Shared test cases for the JSON, Binary and Arrow readers.
  * Subclasses only need to configure the read format.
  * 
  * The types and their values are in TypeTables, what a format reads wrong today is in KnownReadDifferences.

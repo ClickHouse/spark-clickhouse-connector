@@ -14,7 +14,6 @@
 
 package org.apache.spark.sql.clickhouse.single
 
-import com.clickhouse.data.ClickHouseVersion
 import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
 import com.clickhouse.spark.read.ClickHouseBatchScan
 import org.apache.spark.SparkConf
@@ -78,14 +77,6 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
     }
 
   private def decimal(text: String): JBigDecimal = new JBigDecimal(text)
-
-  private lazy val serverVersion: ClickHouseVersion = {
-    var version = ""
-    withNodeClient()(client =>
-      version = client.syncQueryAndCheckOutputJSONEachRow("SELECT version() AS v").records.head.get("v").asText
-    )
-    ClickHouseVersion.of(version)
-  }
 
   test("arrow converts in ClickHouse only what Arrow cannot carry") {
     withColumns(
