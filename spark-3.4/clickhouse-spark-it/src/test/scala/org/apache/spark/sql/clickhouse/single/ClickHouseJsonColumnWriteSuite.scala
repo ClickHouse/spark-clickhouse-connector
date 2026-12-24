@@ -23,27 +23,26 @@ import scala.util.{Failure, Success, Try}
 class ClickHouseSingleJsonColumnWriteSuite extends ClickHouseJsonColumnWriteSuite with ClickHouseSingleMixIn
 
 /**
- * Writes a Spark `StringType` column holding JSON text into a ClickHouse `JSON` column whose typed paths cover every
- * type we could think of (skipping only `Time`/`Time64` on images that lack them), plus untyped paths, and checks the
- * stored values against what ClickHouse itself stores when it converts the same text with the same settings
- * (`INSERT ... SELECT`). A few values are also pinned, so that both sides cannot drift together.
+ * Writes a Spark `StringType` column holding JSON text into a ClickHouse `JSON` column, with typed paths of every type
+ * plus untyped paths, and checks the stored values against what ClickHouse itself stores when it converts the same
+ * text with the same settings (`INSERT ... SELECT`). A few values are also pinned, so that both sides cannot drift
+ * together.
  *
- * The Arrow writer ships the JSON as a plain string and leaves the String -> JSON conversion to the server, so any
- * server change that makes that conversion stop honouring the query's settings shows up here as a mismatch. Two did,
- * from ClickHouse 26.7 / 26.8 on: the native Arrow reader casts with the built-in defaults, so ISO-8601 timestamps
- * with a `Z` or an offset fail with code 117 under `date_time_input_format=best_effort`, and an integer epoch-millis
- * value lands as 9999-12-31 under `input_format_read_datetime_number_as_raw_value=1`. Those are listed in
- * `knownDifferences`: while they still differ the test is pending, any other difference fails it, and so does a listed
- * value that no longer differs, so that its line gets removed.
+ * The Arrow writer sends the JSON as a plain string and leaves the String -> JSON conversion to the server, so a server
+ * change in how that conversion parses values, or which settings it honours, shows up here as a difference.
  *
- * Arrow only: the JSONEachRow writer emits a `StringType` value as a quoted JSON string, which ClickHouse rejects for a
- * `JSON` column ("JSON object should start with '{'") on every version.
+ * Differences ClickHouse has an open issue for are listed in `knownDifferences`. While they still differ the test is
+ * pending; any other difference fails it, and so does a listed value that no longer differs, so that its entry gets
+ * removed.
+ *
+ * Arrow only: the JSONEachRow writer sends a `StringType` value as a quoted JSON string, which ClickHouse rejects for a
+ * `JSON` column.
  */
 abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest {
 
   override protected def sparkConf: SparkConf = super.sparkConf
     .set("spark.clickhouse.write.format", "arrow")
-    // one write per scenario; the base conf's batchSize=2 would split it into dozens of inserts
+    // one insert per write, not one per few rows as the base conf's batch size would make it
     .set("spark.clickhouse.write.batchSize", "10000")
 
   /** A JSON path and the literals written to it. `chType = None` leaves the path untyped (`Dynamic`). */
@@ -150,9 +149,8 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
   }.zipWithIndex.map { case ((path, t, lit), id) => Sample(id + 1, path, t, lit) }
 
   /**
-   * Settings sent with both the connector's write and the oracle `INSERT ... SELECT`, and values both must store.
-   * `golden` pins a few stored values (keyed by the row's label) so that the connector and the oracle cannot drift
-   * together.
+   * Settings sent with both the connector's write and the oracle `INSERT ... SELECT`. `golden` pins a few stored values,
+   * keyed by the row's label. `requiredSetting` skips the scenario on servers without that setting.
    */
   private case class Scenario(
     name: String,
@@ -195,9 +193,9 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
   )
 
   /**
-   * Values the connector stores differently from ClickHouse today: from ClickHouse version `since`, in `scenarios`
-   * (all if empty), the rows whose label `matches`, as long as they differ in the way `symptom` describes. A listed
-   * row that differs in another way is an unexpected difference.
+   * A ClickHouse bug that makes the connector store values differently: from server version `since`, in `scenarios`
+   * (all if empty), the rows whose label `matches`, as long as their difference fits `symptom`. A listed row that
+   * differs in another way fails the test.
    */
   private case class KnownDifference(
     cause: String,
@@ -247,7 +245,7 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
     queryStrings(s"SELECT count() AS c FROM system.settings WHERE name = ${sqlString(name)}")
       .exists(json => org.apache.spark.sql.clickhouse.TestUtils.om.readTree(json).get("c").asText.toLong > 0)
 
-  /** Types older supported images may lack; any other type the server refuses fails the test. */
+  /** Types a supported server may lack, and are then skipped; any other type the server refuses fails the test. */
   private val optionalTypes = Set("Time", "Time64(3)")
 
   /** Typed paths whose type this server accepts in a `JSON` column, and the types it refuses. */
@@ -299,14 +297,13 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
   ): Map[Int, String] = {
     val options = withSettings(settings) ++ Map("database" -> db, "table" -> tbl)
     def write(batch: Seq[Sample]): Try[Unit] = Try {
-      // one task, so one insert: a failed write leaves nothing behind for the per-row retry to race with
+      // one task, so a failed write leaves nothing behind for the per-row retry to race with
       spark.createDataFrame(batch.map(r => (r.id, r.doc))).toDF("id", "data").coalesce(1)
         .write.format("clickhouse").mode(SaveMode.Append).options(options).save()
     }
     write(rs) match {
       case Success(_) => Map.empty
       case Failure(_) =>
-        // pinpoint the offending rows
         runClickHouseSQL(s"TRUNCATE TABLE `$db`.`$tbl`")
         rs.flatMap(r => write(Seq(r)).failed.toOption.map(e => r.id -> rootMessage(e))).toMap
     }
@@ -367,7 +364,7 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
         val actual = stored(db, connectorTbl)
 
         val goldenMissing = scenario.golden.keySet -- active.map(_.label)
-        // (label, problem); a golden value for a row that is not written is never a known difference
+        // (label, problem). A golden value for a row that is not written is never a known difference.
         val goldenProblems = goldenMissing.toSeq.sorted.map(l => l -> "golden value for a row that is not written")
         val problems = active.flatMap { r =>
           val problem = (rejected.get(r.id), failed.get(r.id)) match {
