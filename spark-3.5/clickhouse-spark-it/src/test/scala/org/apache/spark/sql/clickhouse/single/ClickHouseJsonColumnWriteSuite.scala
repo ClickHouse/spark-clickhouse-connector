@@ -32,7 +32,9 @@ class ClickHouseSingleJsonColumnWriteSuite extends ClickHouseJsonColumnWriteSuit
  * server change that makes that conversion stop honouring the query's settings shows up here as a mismatch. Two did,
  * from ClickHouse 26.7 / 26.8 on: the native Arrow reader casts with the built-in defaults, so ISO-8601 timestamps
  * with a `Z` or an offset fail with code 117 under `date_time_input_format=best_effort`, and an integer epoch-millis
- * value lands as 9999-12-31 under `input_format_read_datetime_number_as_raw_value=1`.
+ * value lands as 9999-12-31 under `input_format_read_datetime_number_as_raw_value=1`. Those are listed in
+ * `knownDifferences`: while they still differ the test is pending, any other difference fails it, and so does a listed
+ * value that no longer differs, so that its line gets removed.
  *
  * Arrow only: the JSONEachRow writer emits a `StringType` value as a quoted JSON string, which ClickHouse rejects for a
  * `JSON` column ("JSON object should start with '{'") on every version.
@@ -174,6 +176,9 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
     "IPv6 <- \"2001:db8::1\"" -> "2001:db8::1"
   )
 
+  // declared before `scenarios` and `knownDifferences`, which read it while the suite initialises
+  private val rawValueScenario = "best_effort + input_format_read_datetime_number_as_raw_value=1"
+
   private val scenarios: Seq[Scenario] = Seq(
     Scenario("server defaults", Map.empty),
     Scenario(
@@ -182,10 +187,51 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
       golden = bestEffortGolden
     ),
     Scenario(
-      "best_effort + input_format_read_datetime_number_as_raw_value=1",
+      rawValueScenario,
       Map("date_time_input_format" -> "best_effort", "input_format_read_datetime_number_as_raw_value" -> "1"),
       requiredSetting = Some("input_format_read_datetime_number_as_raw_value"),
       golden = bestEffortGolden + ("DateTime64(3, 'UTC') <- 1797427967736" -> "2026-12-16 13:32:47.736")
+    )
+  )
+
+  /**
+   * Values the connector stores differently from ClickHouse today: from ClickHouse version `since`, in `scenarios`
+   * (all if empty), the rows whose label `matches`, as long as they differ in the way `symptom` describes. A listed
+   * row that differs in another way is an unexpected difference.
+   */
+  private case class KnownDifference(
+    cause: String,
+    since: (Int, Int),
+    matches: String => Boolean,
+    symptom: String => Boolean,
+    scenarios: Set[String] = Set.empty
+  )
+
+  private val arrowIssue = "https://github.com/ClickHouse/ClickHouse/issues/143499"
+
+  private val knownDifferences = Seq(
+    KnownDifference(
+      s"the native Arrow reader parses String -> JSON with default settings, so ISO 8601 with Z or an offset " +
+        s"fails ($arrowIssue)",
+      since = (26, 7),
+      matches = _.matches(""".*DateTime.* <- .*T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})".*"""),
+      symptom = _.contains("but the connector write failed: Code: 117.")
+    ),
+    KnownDifference(
+      s"the native Arrow reader does not infer an ISO 8601 string with Z on an untyped path as DateTime64 " +
+        s"($arrowIssue)",
+      since = (26, 7),
+      matches = _.matches("""<untyped> <- "[0-9-]+T[0-9:.]+Z""""),
+      symptom = _.contains("but the connector stored String ")
+    ),
+    KnownDifference(
+      s"the native Arrow reader ignores input_format_read_datetime_number_as_raw_value ($arrowIssue)",
+      since = (26, 8),
+      matches = Set("DateTime64(3, 'UTC') <- 1797427967", "DateTime64(3, 'UTC') <- 1797427967736"),
+      symptom = p =>
+        p.endsWith("but the connector stored 2026-12-16 13:32:47.000") ||
+          p.endsWith("but the connector stored 9999-12-31 23:59:59.000"),
+      scenarios = Set(rawValueScenario)
     )
   )
 
@@ -200,6 +246,14 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
   private def serverHasSetting(name: String): Boolean =
     queryStrings(s"SELECT count() AS c FROM system.settings WHERE name = ${sqlString(name)}")
       .exists(json => org.apache.spark.sql.clickhouse.TestUtils.om.readTree(json).get("c").asText.toLong > 0)
+
+  /** Major and minor version of the running server; the image tag can be `latest` or `head`. */
+  private lazy val serverVersion: (Int, Int) = {
+    val version = queryStrings("SELECT version() AS v")
+      .map(json => org.apache.spark.sql.clickhouse.TestUtils.om.readTree(json).get("v").asText).head
+    val parts = version.split('.')
+    (parts(0).toInt, parts(1).toInt)
+  }
 
   /** Types older supported images may lack; any other type the server refuses fails the test. */
   private val optionalTypes = Set("Time", "Time64(3)")
@@ -321,34 +375,66 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
         val actual = stored(db, connectorTbl)
 
         val goldenMissing = scenario.golden.keySet -- active.map(_.label)
-        val problems = goldenMissing.toSeq.sorted.map(l => s"  $l: golden value for a row that is not written") ++
-          active.flatMap { r =>
-            val problem = (rejected.get(r.id), failed.get(r.id)) match {
-              case (Some(want), Some(got)) if errorCode(want) != errorCode(got) =>
-                Some(s"both reject it, with different errors: ClickHouse $want; connector $got")
-              case (Some(err), Some(_)) =>
-                scenario.golden.get(r.label).map(_ => s"golden row rejected by both: $err")
-              case (Some(err), None) =>
-                Some(s"ClickHouse rejects it ($err), but the connector stored ${storedPath(db, connectorTbl, r)}")
-              case (None, Some(err)) =>
-                Some(s"ClickHouse stores ${storedPath(db, oracleTbl, r)}, but the connector write failed: $err")
-              case (None, None) if actual.get(r.id) != expected.get(r.id) =>
-                val (got, want) = (storedPath(db, connectorTbl, r), storedPath(db, oracleTbl, r))
-                // the row's own path may agree while another path's value or inferred type differs
-                if (got != want) Some(s"ClickHouse stores $want, but the connector stored $got")
-                else Some(s"rows differ: connector ${actual.get(r.id)}; ClickHouse ${expected.get(r.id)}")
-              case (None, None) => scenario.golden.get(r.label).flatMap { want =>
-                  val got = storedPath(db, connectorTbl, r)
-                  if (got == want) None else Some(s"both store $got; expected $want")
-                }
-            }
-            problem.map(p => s"  ${r.label}: $p")
+        // (label, problem); a golden value for a row that is not written is never a known difference
+        val goldenProblems = goldenMissing.toSeq.sorted.map(l => l -> "golden value for a row that is not written")
+        val problems = active.flatMap { r =>
+          val problem = (rejected.get(r.id), failed.get(r.id)) match {
+            case (Some(want), Some(got)) if errorCode(want) != errorCode(got) =>
+              Some(s"both reject it, with different errors: ClickHouse $want; connector $got")
+            case (Some(err), Some(_)) =>
+              scenario.golden.get(r.label).map(_ => s"golden row rejected by both: $err")
+            case (Some(err), None) =>
+              Some(s"ClickHouse rejects it ($err), but the connector stored ${storedPath(db, connectorTbl, r)}")
+            case (None, Some(err)) =>
+              Some(s"ClickHouse stores ${storedPath(db, oracleTbl, r)}, but the connector write failed: $err")
+            case (None, None) if actual.get(r.id) != expected.get(r.id) =>
+              val (got, want) = (storedPath(db, connectorTbl, r), storedPath(db, oracleTbl, r))
+              // the row's own path may agree while another path's value or inferred type differs
+              if (got != want) Some(s"ClickHouse stores $want, but the connector stored $got")
+              else Some(s"rows differ: connector ${actual.get(r.id)}; ClickHouse ${expected.get(r.id)}")
+            case (None, None) => scenario.golden.get(r.label).flatMap { want =>
+                val got = storedPath(db, connectorTbl, r)
+                if (got == want) None else Some(s"both store $got; expected $want")
+              }
           }
-        if (problems.nonEmpty) {
+          problem.map(p => r.label -> p)
+        }
+
+        val known = knownDifferences.filter { k =>
+          Ordering.Tuple2[Int, Int].gteq(serverVersion, k.since) &&
+          (k.scenarios.isEmpty || k.scenarios.contains(scenario.name))
+        }
+        def causeOf(label: String, problem: String): Option[String] =
+          known.find(k => k.matches(label) && k.symptom(problem)).map(_.cause)
+        def lines(ps: Seq[(String, String)]): String = ps.map { case (l, p) => s"  $l: $p" }.mkString("\n")
+
+        val (expectedProblems, rowProblems) = problems.partition { case (l, p) => causeOf(l, p).isDefined }
+        val unexpectedProblems = goldenProblems ++ rowProblems
+        if (unexpectedProblems.nonEmpty) {
+          val alsoKnown =
+            if (expectedProblems.isEmpty) ""
+            else s"\nand ${expectedProblems.size} known differences:\n" + lines(expectedProblems)
           fail(
-            s"\n${problems.size} of ${active.size} JSON values differ under [${scenario.name}]:\n" +
-              problems.mkString("\n")
+            s"\n${unexpectedProblems.size} of ${active.size} JSON values differ under [${scenario.name}]:\n" +
+              lines(unexpectedProblems) + alsoKnown
           )
+        }
+        val differing = expectedProblems.map(_._1).toSet
+        val noLongerDiffering =
+          active.map(_.label).filter(l => known.exists(_.matches(l)) && !differing.contains(l))
+        if (noLongerDiffering.nonEmpty) {
+          fail(
+            s"\nThese values are now stored as ClickHouse stores them; remove them from knownDifferences:\n" +
+              noLongerDiffering.map(l => s"  $l").mkString("\n")
+          )
+        }
+        if (expectedProblems.nonEmpty) {
+          expectedProblems.groupBy { case (l, p) => causeOf(l, p).get }.foreach { case (cause, ps) =>
+            info(s"${ps.size} known differences: $cause")
+          }
+          pendingUntilFixed {
+            fail(s"\n${expectedProblems.size} known differences:\n" + lines(expectedProblems))
+          }
         }
       } finally {
         Try(runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$oracleTbl`"))
