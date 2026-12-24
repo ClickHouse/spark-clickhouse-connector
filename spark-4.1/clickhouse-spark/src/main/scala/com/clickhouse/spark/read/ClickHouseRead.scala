@@ -179,20 +179,7 @@ class ClickHouseScanBuilder(
     this._readSchema = StructType(_readSchema.filter(field => requiredCols.contains(field.name)))
   }
 
-  /** The pruned read schema must not contain placeholder [[ClickHouseUnsupportedType]] columns. */
-  private def validateReadSchema(): Unit = {
-    val unsupportedColumns = ClickHouseUnsupportedType.unsupportedColumns(_readSchema)
-    if (unsupportedColumns.nonEmpty) {
-      throw CHClientException(
-        s"Can not read columns with unsupported ClickHouse types: " +
-          s"${ColumnUtils.renderColumns(unsupportedColumns)}. " +
-          "Select only the supported columns explicitly instead of referencing these columns (e.g. via SELECT *)."
-      )
-    }
-  }
-
-  override def build(): Scan = {
-    validateReadSchema()
+  override def build(): Scan =
     new ClickHouseBatchScan(
       scanJob.copy(
         readSchema = _readSchema,
@@ -205,7 +192,6 @@ class ClickHouseScanBuilder(
       tableColumns,
       defaultParallelism
     )
-  }
 }
 
 class ClickHouseBatchScan(
@@ -252,7 +238,24 @@ class ClickHouseBatchScan(
       case SplitLog.Warn(message, None) => log.warn(message)
     }
 
-  override def toBatch: Batch = this
+  // Checked when the scan is about to be read, not when it is built: DESCRIBE TABLE EXTENDED on Spark 4
+  // builds an unpruned scan only to look for statistics, and must not fail on the placeholder columns.
+  override def toBatch: Batch = {
+    validateReadSchema()
+    this
+  }
+
+  /** The pruned read schema must not contain placeholder [[ClickHouseUnsupportedType]] columns. */
+  private def validateReadSchema(): Unit = {
+    val unsupportedColumns = ClickHouseUnsupportedType.unsupportedColumns(scanJob.readSchema)
+    if (unsupportedColumns.nonEmpty) {
+      throw CHClientException(
+        s"Can not read columns with unsupported ClickHouse types: " +
+          s"${ColumnUtils.renderColumns(unsupportedColumns)}. " +
+          "Select only the supported columns explicitly instead of referencing these columns (e.g. via SELECT *)."
+      )
+    }
+  }
 
   // may contains meta columns
   override def readSchema(): StructType = scanJob.readSchema
