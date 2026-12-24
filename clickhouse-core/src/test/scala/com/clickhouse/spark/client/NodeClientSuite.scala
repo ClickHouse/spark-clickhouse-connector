@@ -16,14 +16,19 @@ package com.clickhouse.spark.client
 
 import com.clickhouse.client.ClickHouseProtocol.HTTP
 import com.clickhouse.spark.LogCaptureHelper
+import com.clickhouse.spark.exception.{CHClientException, CHServerException}
 import com.clickhouse.spark.spec.NodeSpec
+import com.sun.net.httpserver.{HttpExchange, HttpHandler, HttpServer}
 import org.scalatest.funsuite.AnyFunSuite
 
+import java.io.ByteArrayInputStream
+import java.net.InetSocketAddress
 import java.util
+import java.util.concurrent.{CountDownLatch, TimeUnit, TimeoutException}
 
 /**
  * Unit tests for [[NodeClient]] that do not require a running ClickHouse server. Building a
- * `NodeClient` does not open a connection, so these run offline.
+ * `NodeClient` does not open a connection, and the query tests use a local HTTP stub, so these run offline.
  *
  * Options are handed to clickhouse-java untouched: it knows its own option keys and warns about and
  * drops the rest, which is what this asserts (issue #557). That connector settings never reach the
@@ -63,5 +68,65 @@ class NodeClientSuite extends AnyFunSuite with LogCaptureHelper {
       warnings.exists(_.contains(UnknownKey)),
       s"expected a warning about the unrecognized option `$UnknownKey`, got: ${warnings.mkString("; ")}"
     )
+  }
+
+  /** Runs `f` with a client of a local HTTP server that answers every request with `handler`. */
+  private def withStubServer(queryTimeoutMs: Long)(handler: HttpExchange => Unit)(f: NodeClient => Unit): Unit = {
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext(
+      "/",
+      new HttpHandler {
+        override def handle(exchange: HttpExchange): Unit =
+          try handler(exchange)
+          finally exchange.close()
+      }
+    )
+    server.start()
+    try {
+      val client = NodeClient(NodeSpec("127.0.0.1", Some(server.getAddress.getPort)), queryTimeoutMs)
+      try f(client)
+      finally client.close()
+    } finally server.stop(0)
+  }
+
+  test("a query without a response fails after the query timeout") {
+    val releaseResponse = new CountDownLatch(1)
+    withStubServer(queryTimeoutMs = 200) { exchange =>
+      releaseResponse.await(10, TimeUnit.SECONDS)
+      exchange.sendResponseHeaders(200, -1)
+    } { client =>
+      try
+        Seq[() => Any](
+          () => client.queryAndCheck("SELECT sleep(3)", "JSONEachRow"),
+          () => client.syncQueryAndCheckOutputJSONEachRow("SELECT sleep(3)")
+        ).foreach { query =>
+          val startNanos = System.nanoTime()
+          val error = intercept[CHClientException](query())
+          val elapsedMs = (System.nanoTime() - startNanos) / 1000000L
+
+          assert(error.getCause.isInstanceOf[TimeoutException])
+          assert(error.getMessage.contains("200 ms"))
+          assert(elapsedMs < 5000, s"the query blocked the caller for ${elapsedMs}ms")
+        }
+      finally releaseResponse.countDown()
+    }
+  }
+
+  test("a server error keeps its code") {
+    withStubServer(queryTimeoutMs = 10000) { exchange =>
+      val body = "Code: 60. DB::Exception: Unknown table".getBytes("UTF-8")
+      exchange.getResponseHeaders.add("X-ClickHouse-Exception-Code", "60")
+      exchange.sendResponseHeaders(404, body.length)
+      exchange.getResponseBody.write(body)
+    } { client =>
+      assert(intercept[CHServerException](client.queryAndCheck("SELECT 1", "JSONEachRow")).code === 60)
+      assert(intercept[CHServerException](client.syncQueryAndCheckOutputJSONEachRow("SELECT 1")).code === 60)
+
+      val data = new ByteArrayInputStream("{}".getBytes("UTF-8"))
+      client.syncInsertOutputJSONEachRow("db", "t", "JSONEachRow", data) match {
+        case Left(error: CHServerException) => assert(error.code === 60)
+        case other => fail(s"expected a server error, got: $other")
+      }
+    }
   }
 }
