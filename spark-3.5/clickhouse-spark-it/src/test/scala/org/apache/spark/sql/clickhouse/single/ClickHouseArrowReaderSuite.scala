@@ -27,6 +27,7 @@ import java.math.{BigDecimal => JBigDecimal}
 import scala.concurrent.{Await, Future}
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration._
+import scala.util.{Failure, Success, Try}
 
 @Cloud
 class ClickHouseCloudArrowReaderSuite extends ClickHouseArrowReaderSuite with ClickHouseCloudMixIn
@@ -419,6 +420,27 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
           )
         )
       )
+    }
+  }
+
+  test("a NULL in an array or map that Spark copies") {
+    withColumns(
+      "arrow_copied_nulls",
+      "key Int32, k Array(Int32), v Array(Nullable(Int32)), s Array(Nullable(String))"
+    ) { (db, tbl) =>
+      runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, [1, 2], [7, NULL], ['x', NULL]), (2, [3], [8], ['y'])")
+      checkRead(
+        s"SELECT map_from_arrays(k, s) FROM $db.$tbl ORDER BY key",
+        Seq(Row(Map(1 -> "x", 2 -> null)), Row(Map(3 -> "y")))
+      )
+      checkRead(s"SELECT map_from_arrays(k, v) FROM $db.$tbl WHERE key = 2", Seq(Row(Map(3 -> 8))))
+      // Spark before 3.4.4 and 3.5.2 would read the NULL as 0
+      withSQLConf("spark.sql.codegen.wholeStage" -> "true") {
+        Try(spark.sql(s"SELECT map_from_arrays(k, v) FROM $db.$tbl WHERE key = 1").collect()) match {
+          case Success(rows) => assert(rows === Array(Row(Map(1 -> 7, 2 -> null))))
+          case Failure(e) => assert(e.getMessage.contains("reads a NULL int in an array or map as 0"), e.getMessage)
+        }
+      }
     }
   }
 

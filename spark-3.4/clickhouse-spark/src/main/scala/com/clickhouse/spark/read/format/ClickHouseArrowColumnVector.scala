@@ -18,8 +18,10 @@ import com.clickhouse.spark.exception.CHClientException
 import org.apache.arrow.vector._
 import org.apache.arrow.vector.complex.{ListVector, MapVector, StructVector}
 import org.apache.arrow.vector.holders.NullableVarCharHolder
+import org.apache.spark.SPARK_VERSION
 import org.apache.spark.sql.catalyst.util.DateTimeConstants.{MICROS_PER_MILLIS, MICROS_PER_SECOND, NANOS_PER_MICROS}
-import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.READ_SETTINGS
+import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{READ_FORMAT, READ_SETTINGS}
+import org.apache.spark.sql.execution.vectorized.OnHeapColumnVector
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarArray, ColumnarMap}
 import org.apache.spark.unsafe.types.UTF8String
@@ -58,9 +60,55 @@ abstract class ClickHouseArrowColumnVector(sparkType: DataType, vector: ValueVec
   override def getArray(rowId: Int): ColumnarArray = notRead("array")
   override def getMap(rowId: Int): ColumnarMap = notRead("map")
   override def getChild(ordinal: Int): ColumnVector = notRead("struct")
+
+  // Spark copies an array of these types with them
+  override def getBooleans(rowId: Int, count: Int): Array[Boolean] = {
+    failOnLostNull(rowId, count)
+    super.getBooleans(rowId, count)
+  }
+  override def getBytes(rowId: Int, count: Int): Array[Byte] = {
+    failOnLostNull(rowId, count)
+    super.getBytes(rowId, count)
+  }
+  override def getShorts(rowId: Int, count: Int): Array[Short] = {
+    failOnLostNull(rowId, count)
+    super.getShorts(rowId, count)
+  }
+  override def getInts(rowId: Int, count: Int): Array[Int] = {
+    failOnLostNull(rowId, count)
+    super.getInts(rowId, count)
+  }
+  override def getLongs(rowId: Int, count: Int): Array[Long] = {
+    failOnLostNull(rowId, count)
+    super.getLongs(rowId, count)
+  }
+  override def getFloats(rowId: Int, count: Int): Array[Float] = {
+    failOnLostNull(rowId, count)
+    super.getFloats(rowId, count)
+  }
+  override def getDoubles(rowId: Int, count: Int): Array[Double] = {
+    failOnLostNull(rowId, count)
+    super.getDoubles(rowId, count)
+  }
+
+  private def failOnLostNull(rowId: Int, count: Int): Unit =
+    if (hasNull && (rowId until rowId + count).exists(isNullAt) && ClickHouseArrowColumnVector.sparkCopyLosesNulls) {
+      throw CHClientException(
+        s"Spark $SPARK_VERSION reads a NULL ${dataType.catalogString} in an array or map as 0 or false when it copies " +
+          "the array or map, as map_from_arrays does. " +
+          s"Set ${READ_FORMAT.key} to binary, or use Spark 3.4.4, 3.5.2 or later."
+      )
+    }
 }
 
 object ClickHouseArrowColumnVector {
+
+  // Spark before 3.4.4 and 3.5.2; copied here, not told from the version, which a vendor's build can have patched
+  private lazy val sparkCopyLosesNulls: Boolean = {
+    val elements = new OnHeapColumnVector(1, IntegerType)
+    elements.putNull(0)
+    !new ColumnarArray(elements, 0, 1).copy().isNullAt(0)
+  }
 
   private def uint8(vector: UInt1Vector, rowId: Int): Int = vector.getDataBuffer.getByte(rowId) & 0xff
   private def uint16(vector: UInt2Vector, rowId: Int): Int =

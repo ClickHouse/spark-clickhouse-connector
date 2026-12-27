@@ -441,6 +441,23 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
     }
   }
 
+  test("a NULL in an array or map that Spark copies") {
+    withColumns(
+      "arrow_copied_nulls",
+      "key Int32, k Array(Int32), v Array(Nullable(Int32)), s Array(Nullable(String))"
+    ) { (db, tbl) =>
+      runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, [1, 2], [7, NULL], ['x', NULL]), (2, [3], [8], ['y'])")
+      checkRead(
+        s"SELECT map_from_arrays(k, s) FROM $db.$tbl ORDER BY key",
+        Seq(Row(Map(1 -> "x", 2 -> null)), Row(Map(3 -> "y")))
+      )
+      checkRead(
+        s"SELECT map_from_arrays(k, v) FROM $db.$tbl ORDER BY key",
+        Seq(Row(Map(1 -> 7, 2 -> null)), Row(Map(3 -> 8)))
+      )
+    }
+  }
+
   test("nullable tuples keep their NULLs") {
     assume(serverVersion.isNewerOrEqualTo("26.1"), "ClickHouse has no Nullable(Tuple(...))")
     val tuples = Seq(

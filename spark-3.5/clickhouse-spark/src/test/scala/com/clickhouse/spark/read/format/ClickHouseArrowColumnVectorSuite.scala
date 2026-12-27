@@ -20,7 +20,7 @@ import org.apache.arrow.vector._
 import org.apache.arrow.vector.complex.{ListVector, MapVector, StructVector}
 import org.apache.arrow.vector.types.pojo.{ArrowType, DictionaryEncoding, Field, FieldType}
 import org.apache.spark.sql.types._
-import org.apache.spark.sql.vectorized.ColumnVector
+import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarArray}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -107,13 +107,37 @@ class ClickHouseArrowColumnVectorSuite extends AnyFunSuite with BeforeAndAfterAl
       c =>
         assert(c.hasNull && c.numNulls === 1)
         assert(!c.isNullAt(0) && c.isNullAt(1) && !c.isNullAt(2))
-        // Spark reads a range of an array's elements at once, nulls included
-        val values = c.getInts(0, 3)
-        assert(values(0) === 1 && values(2) === 3)
+        c.getInt(1) // Spark may read a null slot
     }
     read(DecimalType(20, 0), new UInt8Vector("c", allocator), 1)(_.setNull(0)) { c =>
       assert(c.isNullAt(0) && c.getDecimal(0, 20, 0) === null)
     }
+  }
+
+  test("a NULL in an array that Spark copies stays NULL or fails the read") {
+    // slot 2 is left unset, which is NULL
+    def check[V <: FieldVector](dataType: DataType, vector: V)(set: (V, Int) => Unit): Unit =
+      read(dataType, vector, 4) { v => set(v, 0); set(v, 1); set(v, 3) } { c =>
+        // the elements without the NULL
+        assert(new ColumnarArray(c, 0, 2).copy().numElements() === 2)
+        try {
+          val copied = new ColumnarArray(c, 1, 3).copy()
+          assert((0 until 3).map(copied.isNullAt) === Seq(false, true, false), dataType)
+        } catch {
+          case e: CHClientException =>
+            assert(e.getMessage.contains(s"reads a NULL ${dataType.catalogString} in an array"))
+        }
+      }
+    check(BooleanType, new BitVector("c", allocator))((v, i) => v.setSafe(i, 1))
+    check(ByteType, new TinyIntVector("c", allocator))((v, i) => v.setSafe(i, 1))
+    check(ShortType, new UInt1Vector("c", allocator))((v, i) => v.setSafe(i, 1))
+    check(IntegerType, new IntVector("c", allocator))((v, i) => v.setSafe(i, 1))
+    check(LongType, new BigIntVector("c", allocator))((v, i) => v.setSafe(i, 1L))
+    check(FloatType, new Float4Vector("c", allocator))((v, i) => v.setSafe(i, 1f))
+    check(DoubleType, new Float8Vector("c", allocator))((v, i) => v.setSafe(i, 1d))
+    check(DateType, new DateDayVector("c", allocator))((v, i) => v.setSafe(i, 1))
+    check(TimestampType, new UInt4Vector("c", allocator))((v, i) => v.setSafe(i, 1))
+    check(StringType, new VarCharVector("c", allocator))((v, i) => v.setSafe(i, utf8("a")))
   }
 
   test("dates") {
