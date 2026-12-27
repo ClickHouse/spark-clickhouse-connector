@@ -14,8 +14,8 @@
 
 package com.clickhouse.spark.func
 
+import com.clickhouse.spark.hash.{HashUtils, Murmurhash2_32, Murmurhash2_64}
 import com.clickhouse.spark.hash
-import com.clickhouse.spark.hash.HashUtils
 
 // https://github.com/ClickHouse/ClickHouse/blob/v23.5.3.24-stable/src/Functions/FunctionsHashing.h#L460
 object MurmurHash2_64 extends MultiStringArgsHash {
@@ -24,7 +24,7 @@ object MurmurHash2_64 extends MultiStringArgsHash {
 
   override val ckFuncNames: Array[String] = Array("murmurHash2_64")
 
-  override def applyHash(input: Array[Any]): Long = hash.Murmurhash2_64(input)
+  override def applyHash(input: Array[Any]): Long = Murmurhash2_64(input)
 }
 
 // https://github.com/ClickHouse/ClickHouse/blob/v23.5.3.24-stable/src/Functions/FunctionsHashing.h#L519
@@ -34,5 +34,5 @@ object MurmurHash2_32 extends MultiStringArgsHash {
 
   override val ckFuncNames: Array[String] = Array("murmurHash2_32")
 
-  override def applyHash(input: Array[Any]): Long = HashUtils.toUInt32(hash.Murmurhash2_32(input))
+  override def applyHash(input: Array[Any]): Long = HashUtils.toUInt32(Murmurhash2_32(input))
 }
