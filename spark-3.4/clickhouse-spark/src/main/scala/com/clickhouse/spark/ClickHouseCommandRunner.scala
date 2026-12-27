@@ -14,14 +14,14 @@
 
 package com.clickhouse.spark
 
+import com.clickhouse.spark.client.NodeClient
 import org.apache.spark.sql.connector.ExternalCommandRunner
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
-import com.clickhouse.spark.client.NodeClient
 
 class ClickHouseCommandRunner extends ExternalCommandRunner with ClickHouseHelper {
 
   override def executeCommand(sql: String, options: CaseInsensitiveStringMap): Array[String] =
-    Utils.tryWithResource(NodeClient(buildNodeSpec(options), clientQueryTimeoutMs)) { nodeClient =>
+    Utils.tryWithResource(client.NodeClient(buildNodeSpec(options), clientQueryTimeoutMs)) { nodeClient =>
       nodeClient.syncQueryAndCheckOutputJSONEachRow(sql).records.map(_.toString).toArray
     }
 }
