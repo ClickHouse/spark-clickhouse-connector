@@ -14,6 +14,7 @@
 
 package com.clickhouse.spark.read.format
 
+import com.clickhouse.data.ClickHouseFormat
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.format.ClickHouseArrowStream
 import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseScanQuery, ScanJobDescription}
@@ -41,7 +42,7 @@ class ClickHouseArrowReader(
     new ClickHouseScanQuery(
       scanJob,
       part,
-      "ArrowStream",
+      ClickHouseFormat.ArrowStream.name,
       ClickHouseArrowQuery.settings,
       ClickHouseArrowQuery.selectItem(scanJob.readSchema.fieldNames.toSet)
     )

@@ -64,9 +64,12 @@ object ClickHouseArrowColumnVector {
   private val MICROS_PER_SECOND = 1000000L
 
   private def uint8(vector: UInt1Vector, rowId: Int): Int = vector.getDataBuffer.getByte(rowId) & 0xff
-  private def uint16(vector: UInt2Vector, rowId: Int): Int = vector.getDataBuffer.getShort(rowId * 2L) & 0xffff
-  private def uint32(vector: UInt4Vector, rowId: Int): Long = vector.getDataBuffer.getInt(rowId * 4L) & 0xffffffffL
-  private def int64(vector: BaseFixedWidthVector, rowId: Int): Long = vector.getDataBuffer.getLong(rowId * 8L)
+  private def uint16(vector: UInt2Vector, rowId: Int): Int =
+    vector.getDataBuffer.getShort(rowId.toLong * UInt2Vector.TYPE_WIDTH) & 0xffff
+  private def uint32(vector: UInt4Vector, rowId: Int): Long =
+    vector.getDataBuffer.getInt(rowId.toLong * UInt4Vector.TYPE_WIDTH) & 0xffffffffL
+  private def int64(vector: BaseFixedWidthVector, rowId: Int): Long =
+    vector.getDataBuffer.getLong(rowId.toLong * BigIntVector.TYPE_WIDTH)
 
   /** The column that reads `vector` as `dataType`, `nullable` or not; `name` is the selected column, for the error. */
   def apply(name: String, dataType: DataType, nullable: Boolean, vector: ValueVector): ColumnVector = {
@@ -87,7 +90,7 @@ object ClickHouseArrowColumnVector {
         }
       case (ShortType, v: SmallIntVector) =>
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getShort(rowId: Int): Short = v.getDataBuffer.getShort(rowId * 2L)
+          override def getShort(rowId: Int): Short = v.getDataBuffer.getShort(rowId.toLong * SmallIntVector.TYPE_WIDTH)
         }
       case (ShortType, v: UInt1Vector) => // UInt8
         new ClickHouseArrowColumnVector(dataType, v) {
@@ -95,7 +98,7 @@ object ClickHouseArrowColumnVector {
         }
       case (IntegerType, v: IntVector) =>
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getInt(rowId: Int): Int = v.getDataBuffer.getInt(rowId * 4L)
+          override def getInt(rowId: Int): Int = v.getDataBuffer.getInt(rowId.toLong * IntVector.TYPE_WIDTH)
         }
       case (IntegerType, v: UInt2Vector) => // UInt16
         new ClickHouseArrowColumnVector(dataType, v) {
@@ -103,7 +106,7 @@ object ClickHouseArrowColumnVector {
         }
       case (IntegerType, v: UInt4Vector) => // _shard_num, a UInt32 the connector declares as int
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getInt(rowId: Int): Int = v.getDataBuffer.getInt(rowId * 4L)
+          override def getInt(rowId: Int): Int = v.getDataBuffer.getInt(rowId.toLong * UInt4Vector.TYPE_WIDTH)
         }
       case (LongType, v: BigIntVector) =>
         new ClickHouseArrowColumnVector(dataType, v) {
@@ -119,11 +122,11 @@ object ClickHouseArrowColumnVector {
         }
       case (FloatType, v: Float4Vector) =>
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getFloat(rowId: Int): Float = v.getDataBuffer.getFloat(rowId * 4L)
+          override def getFloat(rowId: Int): Float = v.getDataBuffer.getFloat(rowId.toLong * Float4Vector.TYPE_WIDTH)
         }
       case (DoubleType, v: Float8Vector) =>
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getDouble(rowId: Int): Double = v.getDataBuffer.getDouble(rowId * 8L)
+          override def getDouble(rowId: Int): Double = v.getDataBuffer.getDouble(rowId.toLong * Float8Vector.TYPE_WIDTH)
         }
       case (decimal: DecimalType, v: DecimalVector) if decimal.scale == v.getScale =>
         new ClickHouseArrowColumnVector(dataType, v) {
@@ -157,7 +160,7 @@ object ClickHouseArrowColumnVector {
         }
       case (DateType, v: DateDayVector) =>
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getInt(rowId: Int): Int = v.getDataBuffer.getInt(rowId * 4L)
+          override def getInt(rowId: Int): Int = v.getDataBuffer.getInt(rowId.toLong * DateDayVector.TYPE_WIDTH)
         }
       case (DateType, v: UInt2Vector) => // Date from ClickHouse before 26.2
         new ClickHouseArrowColumnVector(dataType, v) {
