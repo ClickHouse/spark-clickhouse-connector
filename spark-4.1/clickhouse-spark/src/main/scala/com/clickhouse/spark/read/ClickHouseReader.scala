@@ -57,7 +57,7 @@ abstract class ClickHouseReader[Record](
       }
     s"""SELECT $selectItems
        |FROM `$database`.`$table`
-       |WHERE (${part.partFilterExpr}) AND (${scanJob.filtersExpr})
+       |${scanJob.whereClause(part.filterExpr)}
        |${scanJob.groupByClause.getOrElse("")}
        |${scanJob.orderByClause.getOrElse("")}
        |${scanJob.limit.map(n => s"LIMIT $n").getOrElse("")}

@@ -36,4 +36,37 @@ abstract class ClickHouseArrowWriterSuite extends ClickHouseWriterTestBase {
       super.test(testName, testTags: _*)(testFun)(pos)
     }
 
+  /** The type of a path of a JSON column, and a document that has the timestamp there. */
+  private val timestampPaths = Seq[(String, String => String)](
+    "DateTime64(3)" -> (timestamp => s"""{"v":"$timestamp"}"""),
+    "Nullable(DateTime64(3))" -> (timestamp => s"""{"v":"$timestamp"}"""),
+    "Array(DateTime64(3))" -> (timestamp => s"""{"v":["$timestamp"]}"""),
+    "Map(String, DateTime64(3))" -> (timestamp => s"""{"v":{"k":"$timestamp"}}""")
+  )
+
+  timestampPaths.foreach { case (pathType, document) =>
+    def write(timestamp: String): Unit =
+      withKVTable("test_db", "test_json_timestamp_path", valueColDef = s"JSON(v $pathType)") {
+        (actualDb: String, actualTbl: String) =>
+          spark.sql(s"SELECT 1 AS key, parse_json('${document(timestamp)}') AS value")
+            .writeTo(s"$actualDb.$actualTbl").append()
+          withNodeClient() { client =>
+            val stored =
+              queryJSONEachRow(client, s"SELECT toString(value) AS v FROM $actualDb.$actualTbl")
+            assert(stored.map(_.get("v").asText) === Seq(document("2026-12-16 13:32:47.736")))
+          }
+      }
+
+    test(s"write 2026-12-16 13:32:47.736 to a JSON path of type $pathType") {
+      write("2026-12-16 13:32:47.736")
+    }
+
+    test(s"write 2026-12-16T13:32:47.736Z to a JSON path of type $pathType") {
+      assume(serverVersion.isNewerOrEqualTo("26.5"), "ClickHouse accepts ISO 8601 by default from 26.5")
+      // ClickHouse 26.7, 26.9 and 26.10 fail to insert it as Arrow: https://github.com/ClickHouse/ClickHouse/issues/143499
+      if (Seq("[26.7,26.8)", "[26.9,26.11)").exists(serverVersion.check(_)))
+        pendingUntilFixed(write("2026-12-16T13:32:47.736Z"))
+      else write("2026-12-16T13:32:47.736Z")
+    }
+  }
 }
