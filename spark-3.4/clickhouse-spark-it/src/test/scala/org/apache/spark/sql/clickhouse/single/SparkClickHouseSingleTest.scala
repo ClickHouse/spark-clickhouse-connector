@@ -109,6 +109,7 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     .set("spark.sql.catalog.clickhouse.user", clickhouseUser)
     .set("spark.sql.catalog.clickhouse.password", clickhousePassword)
     .set("spark.sql.catalog.clickhouse.database", clickhouseDatabase)
+    .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_create_if_not_exists", isCloud.toString)
     .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_wait_for_async_insert", "1")
     .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert_deduplicate", "0")
     .setAll(cloudInsertOptions.map { case (k, v) => s"spark.sql.catalog.clickhouse.$k" -> v })
@@ -152,6 +153,7 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     "user" -> clickhouseUser,
     "password" -> clickhousePassword,
     "database" -> clickhouseDatabase,
+    "option.clickhouse_setting_create_if_not_exists" -> isCloud.toString,
     "option.clickhouse_setting_wait_for_async_insert" -> "1",
     "option.clickhouse_setting_async_insert_deduplicate" -> "0",
     "option.ssl" -> isSslEnabled.toString

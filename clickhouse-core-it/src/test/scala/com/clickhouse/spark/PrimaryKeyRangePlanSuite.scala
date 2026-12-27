@@ -606,7 +606,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
   /** Creates `default.<random name>` as `ddl`, fills it from `select` and drops it after `f`. */
   private def withTable(ddl: String, select: String)(f: Table => Unit): Unit = withNodeClient() { implicit client =>
     val name = s"pk_range_${UUID.randomUUID().toString.replace("-", "")}"
-    client.syncQueryAndCheckOutputJSONEachRow(s"CREATE TABLE `default`.`$name` $ddl")
+    client.syncQueryAndCheckOutputJSONEachRow(s"CREATE TABLE IF NOT EXISTS `default`.`$name` $ddl")
     if (isCloud) Thread.sleep(1000)
     try {
       client.syncQueryAndCheckOutputJSONEachRow(s"INSERT INTO `default`.`$name` $select")
