@@ -40,25 +40,30 @@ import com.clickhouse.data.ClickHouseVersion
  * IntervalYear, IntervalMonth                    fails                            fails before 26.11
  * IntervalDay to IntervalMinute                  fails                            0 or microseconds before 26.7
  * IntervalSecond                                 fails                            microseconds before 26.5
+ *   Map key of IntervalMonth                     works                            as above
+ *   other Map key of an interval                 in months or microseconds        as above
  * Nullable, Array, named Tuple                   works                            works
  *   Nullable(Tuple)                              works                            fails in 26.7
  * unnamed Tuple                                  fails, written as an object      works
  * Map                                            works                            works
- *   key of type Bool, Date, DateTime or Interval fails, or wrong                  works
+ *   key of type Bool, Date or DateTime           fails, or wrong                  works
  * JSON from a Variant on Spark 4.x               works                            works
- *   path of type Int128, Int256, UInt128, UInt256  fails before 26.8              fails before 26.8
+ *   path of type (U)Int128, (U)Int256            fails before 26.8                fails before 26.8
  *   path of type Decimal64, Decimal128           rounded to 16 digits             rounded to 16 digits
- *   text that looks like a date or time          DateTime, an INSERT keeps String DateTime, an INSERT keeps String
- * JSON from a String, read.jsonAs=string on 4.x  fails, written as a JSON string  works
- *   text that looks like a date or time          fails                            DateTime, an INSERT keeps String
+ *     of 15 digits, Decimal128                   rounded before 26.5              rounded before 26.5
+ *   text that looks like a date or time          DateTime, not String (1)         DateTime, not String (1)
+ * JSON on 3.x, or 4.x with read.jsonAs=string    fails, written as a JSON string  works
+ *   text that looks like a date or time          fails                            DateTime, not String (1)
  * Variant on Spark 4.x                           works                            written as JSON text: fails,
  *                                                                                 or a string keeps its quotes
  *   NULL                                         fails                            fails
  *   text that looks like a number                a number                         a string with its quotes
- *   Bool and numbers                             works                            works before 26.5
+ *   Bool, numbers and JSON                       works                            works before 26.5
  * Variant on Spark 3.x                           not supported                    not supported
  * Time, BFloat16, Dynamic, Point                 not supported                    not supported
  * }}}
+ *
+ * (1) Where ClickHouse's own INSERT keeps it a String.
  *
  * A Variant holds the numbers of a JSON document as numbers, and the writers send them as numbers. A String holds the
  * text the INSERT was given, which quotes long numbers.

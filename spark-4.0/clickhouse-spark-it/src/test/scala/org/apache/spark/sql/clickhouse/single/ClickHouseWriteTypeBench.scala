@@ -90,8 +90,10 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
         val table = w.table.copy(name = s"${w.name}_written")
         write(table, w.confs) match {
           case Success(_) =>
-            val values = stored(table.name, table.columns)
-            table.columns.map(c => c.name -> Success(values(c.name))).toMap
+            Try(stored(table.name, table.columns)) match {
+              case Success(values) => table.columns.map(c => c.name -> Success(values(c.name))).toMap
+              case Failure(e) => table.columns.map(c => c.name -> Failure(e)).toMap
+            }
           case Failure(_) =>
             table.columns.map { c =>
               val single = table.copy(name = s"${table.name}_${c.name}", columns = Seq(c))
@@ -144,34 +146,49 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
     if (json.sql.startsWith("'")) json.sql.substring(1, json.sql.length - 1).replaceAll("\\\\(.)", "$1")
     else json.document
 
-  /** The columns of a table as ClickHouse prints them, in the order of the ids. */
-  private def stored(table: String, columns: Seq[TypeColumn]): Map[String, Seq[String]] = {
-    val expressions = columns.map(c => s"${describe(c)} AS `${c.name}`")
-    var records = Seq.empty[Map[String, String]]
-    withNodeClient() { client =>
-      records = client.syncQueryAndCheckOutputJSONEachRow(
-        s"SELECT ${expressions.mkString(", ")} FROM `$testDatabaseName`.`$table` ORDER BY id"
-      ).records.map { record =>
-        columns.map { c =>
-          val node = record.get(c.name)
-          c.name -> (if (node == null || node.isNull) "NULL" else node.asText)
-        }.toMap
+  /** The columns of a table as ClickHouse prints them, in the order of the ids. A few at a time, as rows are long. */
+  private def stored(table: String, columns: Seq[TypeColumn]): Map[String, Seq[String]] =
+    columns.grouped(20).flatMap { group =>
+      val expressions = group.map(c => s"${describe(c)} AS `${c.name}`")
+      var records = Seq.empty[Map[String, String]]
+      withNodeClient() { client =>
+        records = client.syncQueryAndCheckOutputJSONEachRow(
+          s"SELECT ${expressions.mkString(", ")} FROM `$testDatabaseName`.`$table` ORDER BY id"
+        ).records.map { record =>
+          group.map { c =>
+            val node = record.get(c.name)
+            c.name -> (if (node == null || node.isNull) "NULL" else node.asText)
+          }.toMap
+        }.toList // read before the client closes: on Scala 2.12 the records are a lazy Stream
       }
-    }
-    columns.map(c => c.name -> records.map(_(c.name))).toMap
+      group.map(c => c.name -> records.map(_(c.name)))
+    }.toMap
+
+  /** The column as ClickHouse prints it. A FixedString in hex, as its bytes need not be UTF-8. */
+  private def describe(column: TypeColumn): String = {
+    val name = s"`${column.name}`"
+    if (column.clickhouseType.contains("FixedString")) s"hex(toString($name))"
+    else s"toString(${withTypes(name, column.clickhouseType, depth = 0)})"
   }
 
   /**
-   * The column as ClickHouse prints it, with the types of a JSON column's paths and the type of a Variant. A
-   * FixedString in hex, as its bytes need not be UTF-8.
+   * A value of `clickhouseType` with the types of a JSON value's paths and the type of a Variant, also inside an
+   * Array, a Map or a Tuple of TypeTables.
    */
-  private def describe(column: TypeColumn): String = {
-    val name = s"`${column.name}`"
-    if (column.clickhouseType.startsWith("JSON"))
-      s"concat(toString($name), ' ', toString(JSONAllPathsWithTypes($name)))"
-    else if (column.clickhouseType.startsWith("Variant")) s"concat(variantType($name), ' ', toString($name))"
-    else if (column.clickhouseType.contains("FixedString")) s"hex(toString($name))"
-    else s"toString($name)"
+  private def withTypes(value: String, clickhouseType: String, depth: Int): String = {
+    val x = s"x$depth"
+    def inner(prefix: String, suffix: String) = clickhouseType.stripPrefix(prefix).stripSuffix(suffix)
+    if (!clickhouseType.contains("JSON") && !clickhouseType.contains("Variant")) value
+    else if (clickhouseType.startsWith("JSON") || clickhouseType.startsWith("Nullable(JSON"))
+      s"concat(toString($value), ' ', toString(JSONAllPathsWithTypes(assumeNotNull($value))))"
+    else if (clickhouseType.startsWith("Variant")) s"concat(variantType($value), ' ', toString($value))"
+    else if (clickhouseType.startsWith("Array("))
+      s"arrayMap($x -> ${withTypes(x, inner("Array(", ")"), depth + 1)}, $value)"
+    else if (clickhouseType.startsWith("Map(String, "))
+      s"mapApply((k$depth, $x) -> (k$depth, ${withTypes(x, inner("Map(String, ", ")"), depth + 1)}), $value)"
+    else if (clickhouseType.startsWith("Tuple(") && clickhouseType.endsWith(", Int32)"))
+      s"tuple(${withTypes(s"tupleElement($value, 1)", inner("Tuple(", ", Int32)"), depth + 1)}, tupleElement($value, 2))"
+    else value
   }
 
   private def knownDifference(w: WriteTable, column: TypeColumn): Option[String] =
