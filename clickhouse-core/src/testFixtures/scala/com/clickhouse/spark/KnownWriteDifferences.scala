@@ -46,7 +46,8 @@ import com.clickhouse.data.ClickHouseVersion
  *   Nullable(Tuple)                              works                            fails in 26.7
  * unnamed Tuple                                  fails, written as an object      works
  * Map                                            works                            works
- *   key of type Bool, Date or DateTime           fails, or wrong                  works
+ *   key of type Bool                             fails before 27.1                works
+ *   key of type Date or DateTime                 fails, or wrong                  works
  * JSON from a Variant on Spark 4.x               works                            works
  *   path of type (U)Int128, (U)Int256            fails before 26.8                fails before 26.8
  *   path of type Decimal64, Decimal128           rounded to 16 digits             rounded to 16 digits
@@ -100,7 +101,8 @@ object KnownWriteDifferences {
     json("an unnamed Tuple fails: it is written as an object", "(nested|variant)_types.tuple_.*"),
     both("a NULL Variant fails", "variant_types.nullable_.*"),
 
-    json("a Map key of Bool, Date or DateTime fails, or is wrong", "nested_types.map_key_(bool|date|datetime).*"),
+    json("a Map key of Bool fails", "nested_types.map_key_bool", before = "27.1"),
+    json("a Map key of Date or DateTime fails, or is wrong", "nested_types.map_key_(date|datetime).*"),
     json("FixedString fails: it is written as base64", "(plain|nullable|nested)_types.*fixed_string.*"),
     json("DateTime('<zone>') and DateTime64(3, '<zone>') are shifted, and the highest value overflows", "(plain|nullable|nested)_types.*(tokyo|new_york)"),
     json("DateTime64 loses the fraction of a second", "(plain|nullable|nested)_types.*datetime64_[369]"),

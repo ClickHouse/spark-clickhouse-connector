@@ -193,13 +193,15 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
   )
 
   /**
-   * A ClickHouse bug that makes the connector store values differently: from server version `since`, in `scenarios`
+   * A ClickHouse bug that makes the connector store values differently: from server version `since` and older than
+   * `before`, in `scenarios`
    * (all if empty), the rows whose label `matches`, as long as their difference fits `symptom`. A listed row that
    * differs in another way fails the test.
    */
   private case class KnownDifference(
     cause: String,
     since: String,
+    before: String,
     matches: String => Boolean,
     symptom: String => Boolean,
     scenarios: Set[String] = Set.empty
@@ -212,6 +214,7 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
       s"the native Arrow reader parses String -> JSON with default settings, so ISO 8601 with Z or an offset " +
         s"fails ($arrowIssue)",
       since = "26.7",
+      before = "26.8",
       matches = _.matches(""".*DateTime.* <- .*T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})".*"""),
       symptom = _.contains("but the connector write failed: Code: 117.")
     ),
@@ -219,17 +222,9 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
       s"the native Arrow reader does not infer an ISO 8601 string with Z on an untyped path as DateTime64 " +
         s"($arrowIssue)",
       since = "26.7",
+      before = "26.8",
       matches = _.matches("""<untyped> <- "[0-9-]+T[0-9:.]+Z""""),
       symptom = _.contains("but the connector stored String ")
-    ),
-    KnownDifference(
-      s"the native Arrow reader ignores input_format_read_datetime_number_as_raw_value ($arrowIssue)",
-      since = "26.8",
-      matches = Set("DateTime64(3, 'UTC') <- 1797427967", "DateTime64(3, 'UTC') <- 1797427967736"),
-      symptom = p =>
-        p.endsWith("but the connector stored 2026-12-16 13:32:47.000") ||
-          p.endsWith("but the connector stored 9999-12-31 23:59:59.000"),
-      scenarios = Set(rawValueScenario)
     )
   )
 
@@ -390,7 +385,7 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
         }
 
         val known = knownDifferences.filter { k =>
-          serverVersion.isNewerOrEqualTo(k.since) &&
+          serverVersion.isNewerOrEqualTo(k.since) && serverVersion.isOlderThan(k.before) &&
           (k.scenarios.isEmpty || k.scenarios.contains(scenario.name))
         }
         def causeOf(label: String, problem: String): Option[String] =

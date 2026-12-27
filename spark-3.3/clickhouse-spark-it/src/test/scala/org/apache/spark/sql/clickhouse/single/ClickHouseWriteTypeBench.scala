@@ -150,18 +150,15 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
   private def stored(table: String, columns: Seq[TypeColumn]): Map[String, Seq[String]] =
     columns.grouped(20).flatMap { group =>
       val expressions = group.map(c => s"${describe(c)} AS `${c.name}`")
-      var records = Seq.empty[Map[String, String]]
-      withNodeClient() { client =>
-        records = client.syncQueryAndCheckOutputJSONEachRow(
-          s"SELECT ${expressions.mkString(", ")} FROM `$testDatabaseName`.`$table` ORDER BY id"
-        ).records.map { record =>
-          group.map { c =>
-            val node = record.get(c.name)
-            c.name -> (if (node == null || node.isNull) "NULL" else node.asText)
-          }.toMap
-        }.toList // read before the client closes: on Scala 2.12 the records are a lazy Stream
+      // each row as JSON text: the client's own JSON objects are of the shaded Jackson in the runtime jar
+      val rows = runClickHouseSQL(s"SELECT ${expressions.mkString(", ")} FROM `$testDatabaseName`.`$table` ORDER BY id")
+        .collect().map(row => TestUtils.om.readTree(row.getString(0))).toSeq
+      group.map { c =>
+        c.name -> rows.map { row =>
+          val node = row.get(c.name)
+          if (node == null || node.isNull) "NULL" else node.asText
+        }
       }
-      group.map(c => c.name -> records.map(_(c.name)))
     }.toMap
 
   /** The column as ClickHouse prints it. A FixedString in hex, as its bytes need not be UTF-8. */
