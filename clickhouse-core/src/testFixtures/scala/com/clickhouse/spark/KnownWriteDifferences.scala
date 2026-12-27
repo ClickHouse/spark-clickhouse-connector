@@ -27,7 +27,9 @@ import com.clickhouse.data.ClickHouseVersion
  * {{{
  * ClickHouse type                                write.format=json                write.format=arrow
  * ---------------------------------------------  -------------------------------  -------------------------------
- * Bool, Int*, UInt*, Float64, Decimal            works                            works
+ * Bool, Int*, UInt*, Float64                     works                            works
+ * Decimal                                        works                            works
+ *   more than 38 digits                          table fails (#638)               table fails (#638)
  * Float32                                        one bit off before 26.7          works
  * String, UUID, IPv4, IPv6, Enum8, Enum16        works                            works
  * LowCardinality(String)                         works                            works
@@ -66,6 +68,9 @@ import com.clickhouse.data.ClickHouseVersion
  *
  * (1) Where ClickHouse's own INSERT keeps it a String.
  *
+ * Writing a Time, BFloat16, Dynamic or Point column, or a Variant on Spark 3.x, fails with its name and type, the
+ * rest of its table works.
+ *
  * A Variant holds the numbers of a JSON document as numbers, and the writers send them as numbers. A String holds the
  * text the INSERT was given, which quotes long numbers.
  */
@@ -89,7 +94,7 @@ object KnownWriteDifferences {
     KnownDifference(Seq("json"), cause, columns, spark, version(since), version(before))
   private def arrow(cause: String, columns: String, spark: String = "", since: String = "", before: String = "") =
     KnownDifference(Seq("arrow"), cause, columns, spark, version(since), version(before))
-  private def both(cause: String, columns: String, spark: String = "", since: String = "", before: String = "") =
+  private def every(cause: String, columns: String, spark: String = "", since: String = "", before: String = "") =
     KnownDifference(Seq("json", "arrow"), cause, columns, spark, version(since), version(before))
 
   private def version(text: String): Option[String] = Some(text).filter(_.nonEmpty)
@@ -99,7 +104,8 @@ object KnownWriteDifferences {
     json("a string fails for a JSON column: it is written as a JSON string", "json_.*_as_string\\..*", spark = "4."),
     json("a string fails for a JSON column: it is written as a JSON string", "json_.*|nested_types.(array|map_value)_document.*", spark = "3."),
     json("an unnamed Tuple fails: it is written as an object", "(nested|variant)_types.tuple_.*"),
-    both("a NULL Variant fails", "variant_types.nullable_.*"),
+    every("a NULL Variant fails", "variant_types.nullable_.*"),
+    every("a Decimal of more than 38 digits makes the whole table unwritable (#638)", "unsupported_decimal_76_10.*"),
 
     json("a Map key of Bool fails", "nested_types.map_key_bool", before = "27.1"),
     json("a Map key of Date or DateTime fails, or is wrong", "nested_types.map_key_(date|datetime).*"),
@@ -119,11 +125,11 @@ object KnownWriteDifferences {
     arrow("a Variant is written as JSON text: Date, DateTime, FixedString, UUID, IP, Enum, Map and Tuple fail, and Float32 fails or is one bit off", "variant_types.variant_(date|datetime|fixed_string|uuid|ipv|enum|maps|tuples|float32).*"),
     arrow("a Variant is written as JSON text: Bool, Decimal, Float64, Int, UInt and JSON fail", "variant_types.variant_(bool|decimal|float64|u?int|json).*", since = "26.5"),
 
-    both("Spark holds microseconds, so a DateTime64(9) loses its last three digits", "(plain|nullable|nested)_types.*datetime64_9"),
-    both("a JSON path of Int128, Int256, UInt128 or UInt256 fails for 38 digits: it is written as a number", "json_types.path_(nullable_|array_)?u?int(128|256)", spark = "4.", before = "26.8"),
-    both("a JSON path of Decimal64 or Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal(64|128)", spark = "4."),
-    both("a JSON path of Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal128_15_digits", spark = "4.", before = "26.5"),
-    both("text that looks like a date or time is a DateTime in JSON, where an INSERT keeps it a String", "json_types(_as_string)?.document_strings")
+    every("Spark holds microseconds, so a DateTime64(9) loses its last three digits", "(plain|nullable|nested)_types.*datetime64_9"),
+    every("a JSON path of Int128, Int256, UInt128 or UInt256 fails for 38 digits: it is written as a number", "json_types.path_(nullable_|array_)?u?int(128|256)", spark = "4.", before = "26.8"),
+    every("a JSON path of Decimal64 or Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal(64|128)", spark = "4."),
+    every("a JSON path of Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal128_15_digits", spark = "4.", before = "26.5"),
+    every("text that looks like a date or time is a DateTime in JSON, where an INSERT keeps it a String", "json_types(_as_string)?.document_strings")
   )
   // format: on
 
