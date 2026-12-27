@@ -22,7 +22,7 @@ import com.clickhouse.data.ClickHouseVersion
  * The table is only about writes: what ClickHouse stores when Spark writes the values of TypeTables with each
  * `spark.clickhouse.write.format`, compared with what ClickHouse stores for its own INSERT of the same values. An
  * indented row is an exception to the row above it, and a version is the ClickHouse version. Change the table
- * together with the list below.
+ * together with the list below. The differences that are bugs of the connector are in #669.
  *
  * {{{
  * ClickHouse type                                write.format=json                write.format=arrow
