@@ -91,12 +91,24 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
       assert(
         query.startsWith(
           "SELECT `key`, `u8`, toString(`s`), toString(`e`), `dt`, toDecimal128(`wide`, 0), " +
-            "`arr`, arrayMap(x0 -> toString(x0), `arr_e`), mapApply((k0, v0) -> (toString(k0), toString(v0)), `m`), " +
+            "`arr`, arrayMap(__spark_x0 -> toString(__spark_x0), `arr_e`), " +
+            "mapApply((__spark_k0, __spark_v0) -> (toString(__spark_k0), toString(__spark_v0)), `m`), " +
             "tuple(tupleElement(`t`, 1), toString(tupleElement(`t`, 2))) " +
             s"FROM `$db`.`$tbl`"
         ),
         query
       )
+    }
+  }
+
+  // ClickHouse's old analyzer mixes up a lambda parameter and a column of the same name
+  test("array elements are not mixed up with a column that only the filter reads") {
+    withColumns("arrow_filter_names", "key Int32, x0 Int32, x0_text String ALIAS toString(x0), tags Array(String)") {
+      (db, tbl) =>
+        runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` (key, x0, tags) VALUES (1, 5, ['a', 'b'])")
+        withSQLConf("spark.clickhouse.read.settings" -> "allow_experimental_analyzer=0") {
+          checkRead(s"SELECT tags FROM $db.$tbl WHERE x0_text = '5'", Seq(Row(Seq("a", "b"))))
+        }
     }
   }
 

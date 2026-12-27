@@ -69,13 +69,13 @@ object ClickHouseArrowQuery {
     dataType match {
       case _ if !needsConversion(dataType, nullable) => value
       case ArrayType(elementType, containsNull) =>
-        val number = parameterNumber(nextParameter, columns, "x")
-        val element = s"x$number"
+        val number = parameterNumber(nextParameter, columns, "__spark_x")
+        val element = s"__spark_x$number"
         val convertedElement = convert(element, elementType, containsNull, number + 1, columns)
         s"arrayMap($element -> $convertedElement, $value)"
       case MapType(keyType, valueType, valueContainsNull) =>
-        val number = parameterNumber(nextParameter, columns, "k", "v")
-        val (key, mapValue) = (s"k$number", s"v$number")
+        val number = parameterNumber(nextParameter, columns, "__spark_k", "__spark_v")
+        val (key, mapValue) = (s"__spark_k$number", s"__spark_v$number")
         val convertedKey = convert(key, keyType, nullable = false, number + 1, columns)
         val convertedValue = convert(mapValue, valueType, valueContainsNull, number + 1, columns)
         s"mapApply(($key, $mapValue) -> ($convertedKey, $convertedValue), $value)"
@@ -88,7 +88,8 @@ object ClickHouseArrowQuery {
       case _ => Conversions(dataType)(value)
     }
 
-  // ClickHouse's old analyzer mixes up a lambda parameter and a selected column of the same name
+  // ClickHouse's old analyzer mixes up a lambda parameter and a column of the same name. The prefix keeps it apart from
+  // the columns of the filters too, which the query need not name: a filter can be on an ALIAS column.
   private def parameterNumber(from: Int, columns: Set[String], prefixes: String*): Int =
     Iterator.from(from).find(number => !prefixes.exists(prefix => columns.contains(s"$prefix$number"))).get
 }
