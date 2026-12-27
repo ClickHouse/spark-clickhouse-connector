@@ -23,7 +23,7 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap
 
 import java.time.Duration
 import java.util.{Locale, Map => JMap}
-import scala.jdk.CollectionConverters._
+import scala.collection.JavaConverters._
 
 trait SparkOptions extends SQLConfHelper with Serializable {
   protected def options: CaseInsensitiveStringMap
