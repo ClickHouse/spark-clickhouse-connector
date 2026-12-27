@@ -140,6 +140,15 @@ class ClickHouseArrowColumnVectorSuite extends AnyFunSuite with BeforeAndAfterAl
     check(StringType, new VarCharVector("c", allocator))((v, i) => v.setSafe(i, utf8("a")))
   }
 
+  test("the nulls are counted once per column, as Spark asks for each array it copies") {
+    val vector = new IntVector("c", allocator)
+    read(IntegerType, vector, 2) { v => v.setSafe(0, 1); v.setSafe(1, 2) } { c =>
+      assert(!c.hasNull && c.numNulls === 0)
+      vector.setNull(0) // a loaded batch does not change; a second count would find this NULL
+      assert(!c.hasNull && c.numNulls === 0)
+    }
+  }
+
   test("dates") {
     read(DateType, new DateDayVector("c", allocator), 2) { v => v.setSafe(0, -25567); v.setSafe(1, 120529) } { c =>
       assert(c.getInt(0) === -25567 && c.getInt(1) === 120529)

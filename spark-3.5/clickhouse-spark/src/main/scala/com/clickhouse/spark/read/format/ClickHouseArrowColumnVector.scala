@@ -39,9 +39,12 @@ import java.nio.charset.StandardCharsets.UTF_8
  */
 abstract class ClickHouseArrowColumnVector(sparkType: DataType, vector: ValueVector) extends ColumnVector(sparkType) {
 
+  // Arrow counts the whole vector on every call, and Spark asks for each array it copies
+  private lazy val nullCount: Int = vector.getNullCount
+
   override def close(): Unit = ()
-  override def hasNull: Boolean = vector.getNullCount > 0
-  override def numNulls(): Int = vector.getNullCount
+  override def hasNull: Boolean = nullCount > 0
+  override def numNulls(): Int = nullCount
   override def isNullAt(rowId: Int): Boolean = vector.isNull(rowId)
 
   private def notRead(as: String): Nothing =
