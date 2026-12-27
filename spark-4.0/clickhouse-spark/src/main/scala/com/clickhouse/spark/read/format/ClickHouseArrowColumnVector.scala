@@ -18,6 +18,7 @@ import com.clickhouse.spark.exception.CHClientException
 import org.apache.arrow.vector._
 import org.apache.arrow.vector.complex.{ListVector, MapVector, StructVector}
 import org.apache.arrow.vector.holders.NullableVarCharHolder
+import org.apache.spark.sql.catalyst.util.DateTimeConstants.{MICROS_PER_MILLIS, MICROS_PER_SECOND, NANOS_PER_MICROS}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.READ_SETTINGS
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarArray, ColumnarMap}
@@ -62,8 +63,6 @@ abstract class ClickHouseArrowColumnVector(sparkType: DataType, vector: ValueVec
 }
 
 object ClickHouseArrowColumnVector {
-
-  private val MICROS_PER_SECOND = 1000000L
 
   private def uint8(vector: UInt1Vector, rowId: Int): Int = vector.getDataBuffer.getByte(rowId) & 0xff
   private def uint16(vector: UInt2Vector, rowId: Int): Int =
@@ -178,7 +177,7 @@ object ClickHouseArrowColumnVector {
         }
       case (TimestampType, v: TimeStampMilliTZVector) => // DateTime64(1..3)
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getLong(rowId: Int): Long = int64(v, rowId) * 1000L
+          override def getLong(rowId: Int): Long = int64(v, rowId) * MICROS_PER_MILLIS
         }
       case (TimestampType, v: TimeStampMicroTZVector) => // DateTime64(4..6)
         new ClickHouseArrowColumnVector(dataType, v) {
@@ -186,7 +185,7 @@ object ClickHouseArrowColumnVector {
         }
       case (TimestampType, v: TimeStampNanoTZVector) => // DateTime64(7..9)
         new ClickHouseArrowColumnVector(dataType, v) {
-          override def getLong(rowId: Int): Long = Math.floorDiv(int64(v, rowId), 1000L)
+          override def getLong(rowId: Int): Long = Math.floorDiv(int64(v, rowId), NANOS_PER_MICROS)
         }
       case (VariantType, v: VarCharVector) => new JsonAsVariant(v)
       case (NullType, v) =>
