@@ -323,6 +323,39 @@ String getProjectVersion() {
 }
 
 apply from: file("spark-$spark_binary_version/build.gradle")
+
+// spark-common/ holds the sources that are the same for every Spark version except 3.3; each
+// spark-<v>/ project compiles them along with its own. A file that differs between Spark versions
+// stays in spark-<v>/ instead. Spark 3.3 keeps a full copy of its own.
+if (spark_binary_version != "3.3") {
+    ["clickhouse-spark", "clickhouse-spark-it"].each { module ->
+        project(":$module-${spark_binary_version}_$scala_binary_version") {
+            ["main", "test"].each { sourceSetName ->
+                sourceSets[sourceSetName].scala.srcDir(rootProject.file("spark-common/$module/src/$sourceSetName/scala"))
+                sourceSets[sourceSetName].resources.srcDir(rootProject.file("spark-common/$module/src/$sourceSetName/resources"))
+            }
+            // Spotless only formats files inside the project dir; the root project formats spark-common/
+            spotless {
+                scala {
+                    target fileTree(projectDir) {
+                        include "src/**/*.scala"
+                    }
+                }
+            }
+        }
+    }
+}
+
+apply plugin: "com.diffplug.spotless"
+spotless {
+    scala {
+        target "spark-common/**/*.scala"
+        scalafmt("3.6.1")
+                .configFile("${rootProject.projectDir}/.scalafmt.conf")
+                .scalaMajorVersion("2.12")
+    }
+}
+
 apply from: "deploy.gradle"
 
 // spark-submit and Databricks put Spark's own jars before the connector jar, so a dependency the
