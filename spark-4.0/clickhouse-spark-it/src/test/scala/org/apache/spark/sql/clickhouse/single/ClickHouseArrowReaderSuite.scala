@@ -19,6 +19,7 @@ import com.clickhouse.spark.read.ClickHouseBatchScan
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
+import org.apache.spark.sql.types.NullType
 import org.apache.spark.sql.util.ArrowUtils
 import org.scalatest.tags.Cloud
 
@@ -658,6 +659,57 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
       if (!useSuiteLevelDatabase) {
         runClickHouseSQL(s"DROP DATABASE IF EXISTS `$db`")
       }
+    }
+  }
+
+  // the default before 26.2, where the type cases read it
+  test("a Date that ClickHouse sends as UInt16") {
+    assume(serverVersion.isNewerOrEqualTo("26.2"), "ClickHouse before 26.2 has no setting for it")
+    withColumns("arrow_date_as_uint16", "key Int32, d Date, nd Nullable(Date), arr Array(Date)") { (db, tbl) =>
+      runClickHouseSQL(
+        s"""INSERT INTO `$db`.`$tbl` VALUES
+           |(1, '1970-01-01', NULL, ['2024-03-15']), (2, '2149-06-06', '2149-06-06', [])
+           |""".stripMargin
+      )
+      withSQLConf(READ_SETTINGS_KEY -> readSettingsWith("output_format_arrow_date_as_uint16=1")) {
+        checkRead(
+          s"SELECT * FROM $db.$tbl ORDER BY key",
+          Seq(
+            Row(1, date("1970-01-01"), null, Seq(date("2024-03-15"))),
+            Row(2, date("2149-06-06"), date("2149-06-06"), Seq())
+          )
+        )
+      }
+    }
+  }
+
+  // only a query has a column of this type, a table cannot
+  test("a Nothing column is NULL") {
+    val db = if (useSuiteLevelDatabase) testDatabaseName else "test_db"
+    val view = "arrow_nothing_view"
+    try {
+      if (!useSuiteLevelDatabase) {
+        runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+      }
+      runClickHouseSQL(s"CREATE VIEW `$db`.`$view` AS SELECT toInt32(number) AS key, NULL AS n FROM numbers(2)")
+      if (isCloud) Thread.sleep(1000)
+
+      assert(spark.table(s"$db.$view").schema("n").dataType === NullType)
+      checkRead(s"SELECT key, n FROM $db.$view ORDER BY key", Seq(Row(0, null), Row(1, null)))
+    } finally {
+      runClickHouseSQL(s"DROP VIEW IF EXISTS `$db`.`$view`")
+      if (!useSuiteLevelDatabase) {
+        runClickHouseSQL(s"DROP DATABASE IF EXISTS `$db`")
+      }
+    }
+  }
+
+  test("_part_index of a table with several parts") {
+    // never merged, so each insert stays a part
+    val settings = "SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1"
+    withColumns("arrow_part_index", "key Int32", settings) { (db, tbl) =>
+      (1 to 3).foreach(key => runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES ($key)"))
+      checkRead(s"SELECT _part_index FROM $db.$tbl", Seq(Row(0L), Row(1L), Row(2L)))
     }
   }
 
