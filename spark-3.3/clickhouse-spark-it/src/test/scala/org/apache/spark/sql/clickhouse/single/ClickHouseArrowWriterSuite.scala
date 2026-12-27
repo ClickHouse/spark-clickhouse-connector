@@ -41,8 +41,8 @@ abstract class ClickHouseArrowWriterSuite extends ClickHouseWriterTestBase {
             .writeTo(s"$actualDb.$actualTbl").append()
           withNodeClient() { client =>
             val stored =
-              client.syncQueryAndCheckOutputJSONEachRow(s"SELECT toString(value) AS v FROM $actualDb.$actualTbl")
-            assert(stored.records.map(_.get("v").asText) === Seq(document("2026-12-16 13:32:47.736")))
+              queryJSONEachRow(client, s"SELECT toString(value) AS v FROM $actualDb.$actualTbl")
+            assert(stored.map(_.get("v").asText) === Seq(document("2026-12-16 13:32:47.736")))
           }
       }
 
@@ -52,8 +52,9 @@ abstract class ClickHouseArrowWriterSuite extends ClickHouseWriterTestBase {
 
     test(s"write 2026-12-16T13:32:47.736Z to a JSON path of type $pathType") {
       assume(serverVersion.isNewerOrEqualTo("26.5"), "ClickHouse accepts ISO 8601 by default from 26.5")
-      // ClickHouse fails to insert it as Arrow from 26.7: https://github.com/ClickHouse/ClickHouse/issues/143499
-      if (serverVersion.isNewerOrEqualTo("26.7")) pendingUntilFixed(write("2026-12-16T13:32:47.736Z"))
+      // ClickHouse 26.7, 26.9 and 26.10 fail to insert it as Arrow: https://github.com/ClickHouse/ClickHouse/issues/143499
+      if (Seq("[26.7,26.8)", "[26.9,26.11)").exists(serverVersion.check(_)))
+        pendingUntilFixed(write("2026-12-16T13:32:47.736Z"))
       else write("2026-12-16T13:32:47.736Z")
     }
   }

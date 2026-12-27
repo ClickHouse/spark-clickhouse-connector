@@ -65,9 +65,10 @@ abstract class UserAnalyticsEventsSuite extends SparkClickHouseSingleTest {
   private def tableUuidAndEngine(db: String, tbl: String): (String, String) = {
     var uuidAndEngine: (String, String) = null
     withNodeClient() { client =>
-      val row = client.syncQueryAndCheckOutputJSONEachRow(
+      val row = queryJSONEachRow(
+        client,
         s"SELECT uuid, engine FROM system.tables WHERE database = '$db' AND name = '$tbl'"
-      ).records.head
+      ).head
       uuidAndEngine = (row.get("uuid").asText, row.get("engine").asText)
     }
     uuidAndEngine
@@ -81,8 +82,8 @@ abstract class UserAnalyticsEventsSuite extends SparkClickHouseSingleTest {
     val source = if (isCloud) "clusterAllReplicas('default', system.one)" else "system.one"
     var versions: Set[String] = Set.empty
     withNodeClient() { client =>
-      val output = client.syncQueryAndCheckOutputJSONEachRow(s"SELECT DISTINCT version() AS version FROM $source")
-      versions = output.records.map(_.get("version").asText).toSet
+      val output = queryJSONEachRow(client, s"SELECT DISTINCT version() AS version FROM $source")
+      versions = output.map(_.get("version").asText).toSet
     }
     versions
   }

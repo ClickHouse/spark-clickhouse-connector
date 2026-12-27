@@ -39,7 +39,6 @@ package com.clickhouse.spark
  *   bytes that are not UTF-8                    fails                replaced (#642)                 works
  * Interval*                                     fails                fails                           fails
  * Nullable, Array, Tuple                        works                works                           works
- *   Array of Nullable UInt64, DateTime, Tuple   works                fails                           works
  * Map                                           works                works                           works
  *   key that is not a string in Spark           fails                works                           works
  * JSON on Spark 4.x                             works                works                           works
@@ -100,7 +99,6 @@ object KnownReadDifferences {
 
     binary("bytes that are not UTF-8 are replaced (#642)", ".*_not_utf8"),
     binary("IPv6 is not written as ClickHouse does (#644)", ".*ipv6.*"),
-    binary("Array(Nullable(T)) fails for UInt64, DateTime and Tuple", ".*array_nullable_(uint64|datetime|named_tuple).*"),
     binary("dates, times and enums fail in JSON and Variant", "(json_types.path|variant_types.variant)_(nullable_|array_)?(date|enum).*|json_types.document_dates"),
     binary("arrays become objects in JSON and Variant", "json_.*(path_array|document_(arrays|mixed_(types|array))).*|variant_types.*_arrays"),
     binary("nested objects are flattened to a.b in JSON", "json_types.document_nested_objects"),

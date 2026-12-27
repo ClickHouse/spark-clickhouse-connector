@@ -20,6 +20,7 @@ import com.clickhouse.data.ClickHouseVersion
 import com.clickhouse.spark.Utils
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.spec.NodeSpec
+import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import scala.collection.JavaConverters._
 
 trait ClickHouseProvider {
@@ -50,11 +51,20 @@ trait ClickHouseProvider {
       client => block(client)
     }
 
+  /**
+   * The rows `sql` returns, one JSON object each. They are parsed here and not by `NodeClient`: the Spark 4.x runtime
+   * jars relocate Jackson, so the `ObjectNode`s the client returns there are not the test's `ObjectNode`.
+   */
+  def queryJSONEachRow(client: NodeClient, sql: String): Seq[JsonNode] =
+    Utils.tryWithResource(client.queryAndCheck(sql, "JSONEachRow")) { response =>
+      new ObjectMapper().readerFor(classOf[JsonNode]).readValues[JsonNode](response.getInputStream).asScala.toList
+    }
+
   /** The version of the running server. The image tag can be `latest` or `head`, so this asks the server. */
   lazy val serverVersion: ClickHouseVersion = {
     var version = ""
     withNodeClient() { client =>
-      version = client.syncQueryAndCheckOutputJSONEachRow("SELECT version() AS v").records.head.get("v").asText
+      version = queryJSONEachRow(client, "SELECT version() AS v").head.get("v").asText
     }
     ClickHouseVersion.of(version)
   }
