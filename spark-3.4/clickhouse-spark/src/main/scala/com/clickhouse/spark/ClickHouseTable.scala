@@ -14,6 +14,9 @@
 
 package com.clickhouse.spark
 
+import com.clickhouse.spark.client.NodeClient
+import com.clickhouse.spark.expr.{Expr, OrderExpr}
+import com.clickhouse.spark.func.FunctionRegistry
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.clickhouse.SchemaUtils
@@ -30,13 +33,20 @@ import org.apache.spark.sql.sources.{AlwaysTrue, Filter}
 import org.apache.spark.sql.types._
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.unsafe.types.UTF8String
-import com.clickhouse.spark.Utils._
-import com.clickhouse.spark.client.NodeClient
-import com.clickhouse.spark.expr.{Expr, OrderExpr}
-import com.clickhouse.spark.func.FunctionRegistry
+import Utils._
 import com.clickhouse.spark.read.{ClickHouseMetadataColumn, ClickHouseScanBuilder, ScanJobDescription}
-import com.clickhouse.spark.spec._
+import com.clickhouse.spark.spec.{
+  ClusterSpec,
+  DistributedEngineSpec,
+  MergeTreeFamilyEngineSpec,
+  NodeSpec,
+  PartitionSpec,
+  TableEngineSpec,
+  TableEngineUtils,
+  TableSpec
+}
 import com.clickhouse.spark.write.{ClickHouseWriteBuilder, WriteJobDescription}
+import com.clickhouse.spark.spec._
 
 import java.lang.{Integer => JInt, Long => JLong}
 import java.time.{LocalDate, ZoneId}
@@ -191,7 +201,7 @@ case class ClickHouseTable(
 
   override def newScanBuilder(options: CaseInsensitiveStringMap): ScanBuilder = {
     val readOptions = new ReadOptions(options.asCaseSensitiveMap())
-    val scanJob = ScanJobDescription(
+    val scanJob = read.ScanJobDescription(
       node = node,
       tz = tz,
       tableSpec = spec,
@@ -230,7 +240,7 @@ case class ClickHouseTable(
     validateWriteSchema(info.schema)
 
     val writeOptions = new WriteOptions(info.options.asCaseSensitiveMap())
-    val writeJob = WriteJobDescription(
+    val writeJob = write.WriteJobDescription(
       queryId = info.queryId,
       tableSchema = schema,
       metadataSchema = metadataSchema,
