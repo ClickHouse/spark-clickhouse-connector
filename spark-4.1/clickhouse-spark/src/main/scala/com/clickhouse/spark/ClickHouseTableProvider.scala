@@ -68,7 +68,6 @@ class ClickHouseTableProvider extends TableProvider
    * - timezone: Timezone (default: "server")
    */
   override def inferSchema(options: CaseInsensitiveStringMap): StructType = {
-
     // Infer schema from table using catalog
     val catalog = createCatalog(options)
     val identifier = extractIdentifier(options)
@@ -120,7 +119,7 @@ class ClickHouseTableProvider extends TableProvider
     partitioning: Array[Transform],
     properties: util.Map[String, String]
   ): ClickHouseTable = {
-    import scala.jdk.CollectionConverters._
+    import scala.collection.JavaConverters._
     val propsMap = properties.asScala.toMap
     val updatedProps = ensureOrderByConfiguration(schema, propsMap)
     catalog.createTable(identifier, schema, partitioning, updatedProps.asJava)
@@ -194,7 +193,7 @@ class ClickHouseTableProvider extends TableProvider
   }
 
   private def createCatalog(options: CaseInsensitiveStringMap): ClickHouseCatalog = {
-    import scala.jdk.CollectionConverters._
+    import scala.collection.JavaConverters._
 
     val catalog = new ClickHouseCatalog()
 
