@@ -1,0 +1,219 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.spark.sql.clickhouse.single
+
+import com.clickhouse.spark.{KnownWriteDifferences, TypeTables}
+import com.clickhouse.spark.TypeTables.{Json, Scalar, Tuple, TypeColumn, TypeTable}
+import org.apache.spark.SPARK_VERSION
+import org.apache.spark.sql.Row
+import org.apache.spark.sql.clickhouse.TestUtils
+import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StringType, StructType}
+
+import java.nio.file.{Files, Paths}
+import scala.collection.JavaConverters._
+import scala.collection.mutable
+import scala.util.{Failure, Success, Try}
+
+/**
+ * Writes every type of TypeTables with the suite's `spark.clickhouse.write.format`, and checks that ClickHouse stores
+ * what it stores for its own INSERT of the same values.
+ *
+ * Spark writes the values of TypeTables as Spark holds them, into a table like the one ClickHouse inserts them into.
+ * The test of a column compares the two tables, as ClickHouse prints them: with the type of each path of a JSON
+ * column, and the type of a Variant. What a format writes wrong today is in KnownWriteDifferences.
+ */
+trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
+
+  /** A table Spark writes: a table of TypeTables, written with `confs`, into `<name>_written`. */
+  private case class WriteTable(table: TypeTable, name: String, confs: Map[String, String] = Map.empty)
+
+  private val writeTables: Seq[WriteTable] = {
+    val tables = TypeTables.supported(SPARK_VERSION)
+    // JSON is a string on Spark 3.x. On Spark 4.x it is a Variant, or a string with read.jsonAs=string.
+    val jsonAsString =
+      if (SPARK_VERSION.startsWith("3.")) Nil
+      else tables.filter(_.name.startsWith("json_"))
+        .map(t => WriteTable(t, s"${t.name}_as_string", Map("spark.clickhouse.read.jsonAs" -> "string")))
+    tables.map(t => WriteTable(t, t.name)) ++ jsonAsString
+  }
+
+  writeTables.foreach { w =>
+    w.table.columns.foreach { column =>
+      test(s"write ${w.name}.${column.name}: ${column.clickhouseType}") {
+        val expected = inserted(w.table)
+        expected.failed.foreach(e => cancel(s"ClickHouse did not accept the rows: ${rootCause(e)}"))
+        val result = written(w)(column.name)
+        report(w, column, result, expected.get(column.name))
+        check(w, column)(assert(result.get === expected.get(column.name)))
+      }
+    }
+  }
+
+  private lazy val writeFormat: String = spark.conf.get("spark.clickhouse.write.format")
+
+  private val insertedTables = mutable.Map.empty[String, Try[Map[String, Seq[String]]]]
+
+  /** What ClickHouse stores for its own INSERT of the table, by column. Inserts it for the first test that needs it. */
+  private def inserted(table: TypeTable): Try[Map[String, Seq[String]]] = {
+    table.since.foreach(version => assume(serverVersion.isNewerOrEqualTo(version), s"needs ClickHouse $version"))
+    insertedTables.getOrElseUpdate(
+      table.name,
+      Try {
+        createTable(table)
+        eventuallyOnCloud(runClickHouseSQL(table.insertSql(testDatabaseName)))
+        stored(table.name, table.columns)
+      }
+    )
+  }
+
+  private val writtenTables = mutable.Map.empty[String, Map[String, Try[Seq[String]]]]
+
+  /**
+   * What ClickHouse stores when Spark writes the table, by column. Writes it for the first test that needs it. If the
+   * table fails, each column is written to a table of its own, to see which ones fail.
+   */
+  private def written(w: WriteTable): Map[String, Try[Seq[String]]] =
+    writtenTables.getOrElseUpdate(
+      w.name, {
+        val table = w.table.copy(name = s"${w.name}_written")
+        write(table, w.confs) match {
+          case Success(_) =>
+            val values = stored(table.name, table.columns)
+            table.columns.map(c => c.name -> Success(values(c.name))).toMap
+          case Failure(_) =>
+            table.columns.map { c =>
+              val single = table.copy(name = s"${table.name}_${c.name}", columns = Seq(c))
+              c.name -> write(single, w.confs).map(_ => stored(single.name, single.columns)(c.name))
+            }.toMap
+        }
+      }
+    )
+
+  /** Creates the table, and writes its rows with Spark: the values of TypeTables as Spark holds them. */
+  private def write(table: TypeTable, confs: Map[String, String]): Try[Unit] = Try {
+    createTable(table)
+    val settings = Seq(
+      "spark.sql.session.timeZone" -> "UTC",
+      "spark.sql.datetime.java8API.enabled" -> "true"
+    ) ++ confs
+    withSQLConf(settings: _*) {
+      val name = s"$testDatabaseName.${table.name}"
+      val schema = spark.table(name).schema
+      val rows = (0 to 2).map { id =>
+        Row.fromSeq(id +: table.columns.map(c => toSpark(c.rows(id), schema(c.name).dataType)))
+      }
+      // one task, so one insert
+      spark.createDataFrame(rows.asJava, schema).coalesce(1).writeTo(name).append()
+    }
+  }
+
+  private def createTable(table: TypeTable): Unit = {
+    val settings = table.settings.map { case (name, value) => s"option.clickhouse_setting_$name" -> value }
+    runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$testDatabaseName`")
+    runClickHouseSQL(table.createSql(testDatabaseName), cmdRunnerOptions ++ settings)
+  }
+
+  /** A value of TypeTables as Spark holds it in a column of `dataType`. */
+  private def toSpark(value: Any, dataType: DataType): Any = (value, dataType) match {
+    case (null, _) => null
+    case (Scalar(_, spark), _) => spark
+    case (items: Seq[_], ArrayType(element, _)) => items.map(toSpark(_, element))
+    case (entries: Map[_, _], MapType(key, element, _)) =>
+      entries.map { case (k, v) => toSpark(k, key) -> toSpark(v, element) }
+    case (Tuple(fields @ _*), struct: StructType) =>
+      Row.fromSeq(fields.zip(struct.fields).map { case (field, f) => toSpark(field, f.dataType) })
+    // as a string, the document ClickHouse was given, as ClickHouse reads long numbers exactly only from a string
+    case (json: Json, StringType) => text(json)
+    case (Json(_, document), _) => TestUtils.jsonValue(document, dataType)
+  }
+
+  /** The text of a JSON value's SQL literal, if it is a string. */
+  private def text(json: Json): String =
+    if (json.sql.startsWith("'")) json.sql.substring(1, json.sql.length - 1).replaceAll("\\\\(.)", "$1")
+    else json.document
+
+  /** The columns of a table as ClickHouse prints them, in the order of the ids. */
+  private def stored(table: String, columns: Seq[TypeColumn]): Map[String, Seq[String]] = {
+    val expressions = columns.map(c => s"${describe(c)} AS `${c.name}`")
+    var records = Seq.empty[Map[String, String]]
+    withNodeClient() { client =>
+      records = client.syncQueryAndCheckOutputJSONEachRow(
+        s"SELECT ${expressions.mkString(", ")} FROM `$testDatabaseName`.`$table` ORDER BY id"
+      ).records.map { record =>
+        columns.map { c =>
+          val node = record.get(c.name)
+          c.name -> (if (node == null || node.isNull) "NULL" else node.asText)
+        }.toMap
+      }
+    }
+    columns.map(c => c.name -> records.map(_(c.name))).toMap
+  }
+
+  /**
+   * The column as ClickHouse prints it, with the types of a JSON column's paths and the type of a Variant. A
+   * FixedString in hex, as its bytes need not be UTF-8.
+   */
+  private def describe(column: TypeColumn): String = {
+    val name = s"`${column.name}`"
+    if (column.clickhouseType.startsWith("JSON"))
+      s"concat(toString($name), ' ', toString(JSONAllPathsWithTypes($name)))"
+    else if (column.clickhouseType.startsWith("Variant")) s"concat(variantType($name), ' ', toString($name))"
+    else if (column.clickhouseType.contains("FixedString")) s"hex(toString($name))"
+    else s"toString($name)"
+  }
+
+  private def knownDifference(w: WriteTable, column: TypeColumn): Option[String] =
+    KnownWriteDifferences.cause(writeFormat, SPARK_VERSION, serverVersion, w.name, column.name)
+
+  /** Checks a column. One with a known difference has to fail: its test is pending until it writes right. */
+  private def check(w: WriteTable, column: TypeColumn)(assertion: => Unit): Unit =
+    knownDifference(w, column) match {
+      case None => assertion
+      case Some(cause) if Try(assertion).isSuccess =>
+        fail(s"It writes right now, remove it from KnownWriteDifferences: $cause")
+      case Some(cause) =>
+        info(cause)
+        pending
+    }
+
+  private val reportLines = mutable.ArrayBuffer.empty[String]
+
+  private def report(w: WriteTable, column: TypeColumn, result: Try[Seq[String]], expected: Seq[String]): Unit = {
+    def show(values: Seq[String]): String = values.map(value => printable(value).take(200)).mkString(" | ")
+    val text = result match {
+      case Failure(e) => s"FAILS ${printable(rootCause(e)).take(300)}"
+      case Success(values) if values == expected => show(values)
+      case Success(values) => s"${show(values)}, ClickHouse stores ${show(expected)}"
+    }
+    reportLines += s"${w.name}.${column.name}: ${column.clickhouseType} -> $text"
+  }
+
+  /** The first line of the innermost error. */
+  private def rootCause(error: Throwable): String =
+    if (error.getCause != null) rootCause(error.getCause)
+    else s"${error.getClass.getSimpleName}: ${error.getMessage}".takeWhile(_ != '\n')
+
+  /** The text for diff: control characters escaped, and without the object ids that change with every run. */
+  private def printable(text: String): String =
+    text.replaceAll("@[0-9a-f]+", "").flatMap(c => if (c.isControl) f"\\x${c.toInt}%02X" else c.toString)
+
+  /** Writes what this format stored to build/write-types/<format>.txt, to compare formats with diff. */
+  override def afterAll(): Unit =
+    try if (reportLines.nonEmpty) {
+        val directory = Files.createDirectories(Paths.get("build", "write-types"))
+        Files.write(directory.resolve(s"$writeFormat.txt"), reportLines.asJava)
+      }
+    finally super.afterAll()
+}

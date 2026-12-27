@@ -30,7 +30,7 @@ abstract class ClickHouseArrowWriterSuite extends ClickHouseWriterTestBase {
   override def test(testName: String, testTags: org.scalatest.Tag*)(testFun: => Any)(implicit
     pos: org.scalactic.source.Position
   ): Unit =
-    if (testName.contains("variant_types")) {
+    if (testName.startsWith("write VariantType with variant_types")) {
       ignore(testName, testTags: _*)(testFun)(pos)
     } else {
       super.test(testName, testTags: _*)(testFun)(pos)
