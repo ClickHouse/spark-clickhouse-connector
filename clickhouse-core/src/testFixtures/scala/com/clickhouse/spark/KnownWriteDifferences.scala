@@ -54,9 +54,7 @@ import com.clickhouse.data.ClickHouseVersion
  *   path of type (U)Int128, (U)Int256            fails before 26.8                fails before 26.8
  *   path of type Decimal64, Decimal128           rounded to 16 digits             rounded to 16 digits
  *     of 15 digits, Decimal128                   rounded before 26.5              rounded before 26.5
- *   text that looks like a date or time          DateTime, not String (1)         DateTime, not String (1)
  * JSON on 3.x, or 4.x with read.jsonAs=string    fails, written as a JSON string  works
- *   text that looks like a date or time          fails                            DateTime, not String (1)
  * Variant on Spark 4.x                           works                            written as JSON text: fails,
  *                                                                                 or a string keeps its quotes
  *   NULL                                         fails                            fails
@@ -65,8 +63,6 @@ import com.clickhouse.data.ClickHouseVersion
  * Variant on Spark 3.x                           not supported                    not supported
  * Time, BFloat16, Dynamic, Point                 not supported                    not supported
  * }}}
- *
- * (1) Where ClickHouse's own INSERT keeps it a String.
  *
  * Writing a Time, BFloat16, Dynamic or Point column, or a Variant on Spark 3.x, fails with its name and type, the
  * rest of its table works.
@@ -128,8 +124,7 @@ object KnownWriteDifferences {
     every("Spark holds microseconds, so a DateTime64(9) loses its last three digits", "(plain|nullable|nested)_types.*datetime64_9"),
     every("a JSON path of Int128, Int256, UInt128 or UInt256 fails for 38 digits: it is written as a number", "json_types.path_(nullable_|array_)?u?int(128|256)", spark = "4.", before = "26.8"),
     every("a JSON path of Decimal64 or Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal(64|128)", spark = "4."),
-    every("a JSON path of Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal128_15_digits", spark = "4.", before = "26.5"),
-    every("text that looks like a date or time is a DateTime in JSON, where an INSERT keeps it a String", "json_types(_as_string)?.document_strings")
+    every("a JSON path of Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal128_15_digits", spark = "4.", before = "26.5")
   )
   // format: on
 

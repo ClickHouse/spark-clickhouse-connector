@@ -161,7 +161,9 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
     createTable(table)
     val settings = Seq(
       "spark.sql.session.timeZone" -> "UTC",
-      "spark.sql.datetime.java8API.enabled" -> "true"
+      "spark.sql.datetime.java8API.enabled" -> "true",
+      // one insert of all rows, as ClickHouse infers the type of a JSON path per insert
+      "spark.clickhouse.write.batchSize" -> "10000"
     ) ++ confs
     withSQLConf(settings: _*) {
       val name = s"$testDatabaseName.${table.name}"
