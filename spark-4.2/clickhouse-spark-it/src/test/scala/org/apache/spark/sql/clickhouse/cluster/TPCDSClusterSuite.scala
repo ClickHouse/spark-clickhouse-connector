@@ -57,7 +57,6 @@ class TPCDSClusterSuite extends SparkClickHouseClusterTest {
       }
 
       TPCDSTestUtils.tablePrimaryKeys.keys.foreach { table =>
-        println(s"table ${table}")
         assert(spark.table(s"tpcds.sf1.$table").count === spark.table(s"tpcds_sf1_cluster.$table").count)
       }
     }
