@@ -24,7 +24,7 @@ import org.apache.spark.sql.connector.read.PartitionReader
 import org.apache.spark.sql.types._
 import com.clickhouse.client.api.query.QueryResponse
 
-abstract class ClickHouseReader[Record](
+abstract class ClickHouseRowReader[Record](
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
 ) extends PartitionReader[InternalRow]

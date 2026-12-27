@@ -24,7 +24,7 @@ import org.apache.spark.sql.connector.read.PartitionReader
 import org.apache.spark.sql.types._
 import com.clickhouse.client.api.query.QueryResponse
 
-abstract class ClickHouseReader[Record](
+abstract class ClickHouseRowReader[Record](
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
 ) extends PartitionReader[InternalRow]
@@ -36,6 +36,7 @@ abstract class ClickHouseReader[Record](
   val readDistributedConvertLocal: Boolean = conf.getConf(READ_DISTRIBUTED_CONVERT_LOCAL)
 
   val readSchema: StructType = scanJob.readSchema
+//  val codec: ClickHouseCompression = scanJob.readOptions.compressionCodec
 
   def format: String
 

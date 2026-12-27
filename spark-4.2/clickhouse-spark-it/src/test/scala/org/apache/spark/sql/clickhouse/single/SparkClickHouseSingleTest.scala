@@ -15,7 +15,7 @@
 package org.apache.spark.sql.clickhouse.single
 
 import com.clickhouse.spark.base.{ClickHouseProvider, ClickHouseSingleMixIn, RetryUtils}
-import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseReader}
+import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseRowReader}
 import com.clickhouse.spark.read.format.ClickHouseArrowReader
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
@@ -66,7 +66,7 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
           val arrow = scan.createColumnarReader(partition).asInstanceOf[ClickHouseArrowReader]
           (arrow, arrow.query)
         } else {
-          val row = scan.createReader(partition).asInstanceOf[ClickHouseReader[_]]
+          val row = scan.createReader(partition).asInstanceOf[ClickHouseRowReader[_]]
           (row, row.query)
         }
       try query.sql.replaceAll("\\s+", " ").trim

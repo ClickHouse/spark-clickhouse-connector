@@ -48,7 +48,7 @@ noted), under `clickhouse-spark/src/main/scala/`:
     behavior consistent with the catalog path.
   - `ClickHouseTable.scala` — `Table` impl wired to read/write builders.
   - `read/` — `ClickHouseRead.scala` (Scan / ScanBuilder / push-downs),
-    `ClickHouseReader.scala` (partition reader), `read/format/` readers.
+    `ClickHouseRowReader.scala` (partition reader), `read/format/` readers.
   - `write/` — `ClickHouseWrite.scala` (WriteBuilder / BatchWrite),
     `ClickHouseWriter.scala` (DataWriter), `write/format/` writers.
   - `func/` — pushable scalar functions (xxHash64, MurmurHash2/3, CityHash64,
@@ -176,7 +176,7 @@ wraps `com.clickhouse.client.api.Client` from `com.clickhouse:client-v2`.
 - **Read wire formats:** `json` → `JSONCompactEachRowWithNamesAndTypes`,
   `binary` → `RowBinaryWithNamesAndTypes`, `arrow` → `ArrowStream`. Selected via
   `spark.clickhouse.read.format`. `json` and `binary` are read row by row
-  (`ClickHouseReader`); `arrow` is read in column batches
+  (`ClickHouseRowReader`); `arrow` is read in column batches
   (`ClickHouseArrowReader`, through `supportColumnarReads` /
   `createColumnarReader`).
 - **Write wire formats:** `json` → `JSONEachRow`, `arrow` → `ArrowStream`.

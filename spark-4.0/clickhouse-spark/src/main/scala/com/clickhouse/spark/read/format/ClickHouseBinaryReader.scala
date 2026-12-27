@@ -31,7 +31,7 @@ import com.clickhouse.data.value.{
 }
 import com.clickhouse.data.{ClickHouseArraySequence, ClickHouseRecord, ClickHouseValue}
 import com.clickhouse.spark.exception.CHClientException
-import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseReader, ScanJobDescription}
+import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseRowReader, ScanJobDescription}
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow
@@ -71,7 +71,7 @@ import scala.collection.JavaConverters._
 class ClickHouseBinaryReader(
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
-) extends ClickHouseReader[GenericRecord](scanJob, part) {
+) extends ClickHouseRowReader[GenericRecord](scanJob, part) {
 
   override val format: String = "RowBinaryWithNamesAndTypes"
 
