@@ -29,6 +29,7 @@ package com.clickhouse.spark
  *   16 to 38 digits                             rounded, or fails    works                           works
  *   more than 38 digits                         table fails (#638)   table fails (#638)              table fails (#638)
  * Date, Date32, DateTime, DateTime64            works                works                           works
+ *   DateTime64(7) or (8) after 2262-04-11       works                works                           fails
  *   type with a time zone                       shifted (#615)       works                           works
  * String, LowCardinality(String), UUID, IPv4    works                works                           works
  * IPv6                                          works                0:0:0:0:0:0:0:1 for ::1 (#644)  works
