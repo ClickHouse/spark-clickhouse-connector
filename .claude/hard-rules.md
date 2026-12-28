@@ -23,7 +23,9 @@ These are the failure modes the project has hit before and you must not
 repeat.
 
 1. **Don't edit only one Spark version.** If a file exists in multiple
-   `spark-<v>/` trees, decide upfront which versions you'll touch. The CI
+   `spark-<v>/` trees, decide upfront which versions you'll touch; a file in
+   `spark-common/` covers 3.4 … 4.2 at once, but its `spark-3.3/` copy does
+   not. The CI
    matrix catches mismatches and the human reviewer is annoyed by them. See
    [`code-layout.md`](code-layout.md#cross-version-duplication-is-intentional).
 
@@ -93,7 +95,8 @@ Final pre-commit pass. If you can't tick a box, don't open the PR.
 
 - [ ] Each modified file in `spark-<v>/clickhouse-spark/` has an equivalent
       change in every applicable peer module (3.3 / 3.4 / 3.5 / 4.0 / 4.1 / 4.2), or the
-      PR description explicitly justifies the exclusion.
+      PR description explicitly justifies the exclusion. A change in
+      `spark-common/` still needs its `spark-3.3/` counterpart.
 - [ ] `./gradlew clean build -x test -Dspark_binary_version=<v>` passes for
       every `<v>` you touched.
 - [ ] `./gradlew test ...` passes locally for each touched Spark version,

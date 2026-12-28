@@ -206,7 +206,8 @@ If this is your first contribution, make sure to sign ClickHouse's Contributor L
 ### Project Structure
 
 * `clickhouse-core/`: Core functionality shared across Spark versions
-* `spark-3.3/`, `spark-3.4/`, `spark-3.5/`, `spark-4.0/`, `spark-4.1/`, `spark-4.2/`: Spark version-specific implementations
+* `spark-common/`: Connector code and tests that are the same for Spark 3.4, 3.5, 4.0, 4.1 and 4.2, compiled into each of those versions
+* `spark-3.3/`, `spark-3.4/`, `spark-3.5/`, `spark-4.0/`, `spark-4.1/`, `spark-4.2/`: Spark version-specific implementations (Spark 3.3 keeps a full copy of its own)
 * `docs/`: Documentation (Note: This documentation is no longer maintained and will be merged into clickhouse.com soon)
 * `docker/`: Docker configuration for development and testing
 

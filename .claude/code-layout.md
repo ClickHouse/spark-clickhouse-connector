@@ -24,6 +24,11 @@ clickhouse-core/           Spark-agnostic core: NodeClient/ClusterClient,
                            NodeSpec/ClusterSpec/TableSpec, sharding hash
                            functions, format plumbing, SQL parser, test mixins.
 clickhouse-core-it/        Core IT tests (no Spark dep).
+spark-common/              Sources that are the same for Spark 3.4 … 4.2:
+                             clickhouse-spark/src/{main,test}/
+                             clickhouse-spark-it/src/test/
+                           Not a Gradle project: each spark-<v>/ project (except
+                           3.3) adds these as extra source directories.
 spark-3.3/                 ┐
 spark-3.4/                 │
 spark-3.5/                 ├─ Per-Spark-version trees. Each one contains:
@@ -36,8 +41,9 @@ docker/                    Compose files for single-node + cluster CH.
 
 ## Where to edit
 
-Per-Spark-version paths (identical across `spark-3.3/` … `spark-4.2/` unless
-noted), under `clickhouse-spark/src/main/scala/`:
+Paths under `clickhouse-spark/src/main/scala/`. A file is either in
+`spark-common/` (one copy for 3.4 … 4.2) or in each `spark-<v>/`; 3.3 always
+has its own copy. `ls` both before editing:
 
 - `com/clickhouse/spark/`
   - `ClickHouseCatalog.scala` — `TableCatalog` + `SupportsNamespaces` +
@@ -69,10 +75,25 @@ notably `client/` (`NodeClient`, `ClusterClient`), `spec/` (`NodeSpec`,
 
 ## Cross-version duplication is intentional
 
-The `spark-<v>/clickhouse-spark/` trees contain near-identical copies that
-differ only where the underlying Spark API does. **Whenever you change a file
+Files that are the same for Spark 3.4 … 4.2 live once in `spark-common/`. A
+change there lands in all of those versions; the matching `spark-3.3/` copy
+still needs the change by hand.
+
+The files that stay in `spark-<v>/` (3.4 … 4.2) differ between Spark versions,
+mostly where the underlying Spark API does. **Whenever you change one of those
 in one tree, you almost certainly need the same change in the others.** This
 is the single most common defect in PRs to this repo.
+
+- Only move a file into `spark-common/` when every 3.4 … 4.2 copy is the same.
+  Don't add Spark-version branches or shims to make a file fit.
+- When a `spark-common/` file has to start differing for one Spark version,
+  move it back into every `spark-<v>/` tree rather than branching inside it.
+- Never keep a copy of the same file in both `spark-common/` and a
+  `spark-<v>/` tree: the build fails (duplicate classes for Scala sources, a
+  duplicate-entry error for resources).
+- Code in `spark-common/` compiles against every 3.4 … 4.2 Spark version and,
+  for 3.4 / 3.5, Scala 2.12 too, and may call the per-version files
+  (`ExprUtils`, the readers and writers, …).
 
 ### Push-down surface
 

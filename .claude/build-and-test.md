@@ -156,13 +156,17 @@ profile-independent, so it cleans under any profile):
 
 - No Spark or CH dep → `clickhouse-core/src/test/`.
 - Spark-agnostic CH integration tests → `clickhouse-core-it/src/test/`.
+- Spark suites that are the same for 3.4 … 4.2 → `spark-common/clickhouse-spark/src/test/`
+  (unit) or `spark-common/clickhouse-spark-it/src/test/` (IT), plus a
+  `spark-3.3/` copy.
 - Spark-version-specific suites → `spark-<v>/clickhouse-spark-it/src/test/`
   (further split into `single/` and `cluster/`).
 - `ClickHouseSQLConf` golden-file tests → `spark-<v>/clickhouse-spark/src/test/scala/.../ConfigurationSuite.scala`
   (3.4 / 3.5 / 4.0 / 4.1 / 4.2 only; 3.3 predates it).
 
 Spark-version-specific suites must be duplicated across `spark-3.3` …
-`spark-4.2` the same way main code is.
+`spark-4.2` the same way main code is. Gradle's `--tests` filter and the
+single-suite commands below work the same for suites in `spark-common/`.
 
 ---
 
