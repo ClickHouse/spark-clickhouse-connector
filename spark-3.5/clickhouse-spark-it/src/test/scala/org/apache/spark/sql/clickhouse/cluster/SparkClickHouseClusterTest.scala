@@ -186,7 +186,7 @@ trait SparkClickHouseClusterTest extends SparkTest with ClickHouseClusterMixIn {
 
         spark.createDataFrame(dataDF.rdd, tblSchema)
           .writeTo(s"$db.$tbl_dist")
-          .append
+          .append()
         Thread.sleep(2000)
       }
       f(cluster, db, tbl_dist, tbl_local)
