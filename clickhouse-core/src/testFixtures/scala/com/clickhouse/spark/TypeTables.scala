@@ -190,9 +190,15 @@ object TypeTables {
   /** Types without a Spark type: name, ClickHouse type and an SQL literal. One can make its whole table unreadable. */
   private val unsupportedTables = Seq(
     unsupportedType("time", "Time", "'10:20:30'", since = Some("25.12")),
+    unsupportedType("time64", "Time64(3)", "'10:20:30.123'", since = Some("25.12")),
     unsupportedType("bfloat16", "BFloat16", "1.5"),
     unsupportedType("dynamic", "Dynamic", "42"),
     unsupportedType("point", "Point", "(1, 2)"),
+    unsupportedType("polygon", "Polygon", "[[(0, 0), (1, 0), (1, 1)]]"),
+    unsupportedType("aggregate_function", "AggregateFunction(sum, Int32)", "arrayReduce('sumState', [toInt32(1)])"),
+    unsupportedType("nested", "Nested(a Int32, b String)", "[(1, 'x')]", settings = Map("flatten_nested" -> "0")),
+    unsupportedType("interval_week", "IntervalWeek", "1"),
+    unsupportedType("interval_quarter", "IntervalQuarter", "1"),
     unsupportedType("decimal_76_10", "Decimal(76, 10)", "1.5"),
     unsupportedType("variant", "Variant(Int64, String)", "42", spark = "3.")
   )
@@ -275,6 +281,34 @@ object TypeTables {
     if (sparkVersion.startsWith("3.")) tables.map(jsonAsString) else tables
   }
 
+  /**
+   * Values outside the range of their ClickHouse type, which ClickHouse's own INSERT clamps or wraps around. Only for
+   * writes: a read gets the stored value, not the one in the table.
+   */
+  private val outOfRangeTable = TypeTable(
+    "out_of_range_types",
+    Seq(
+      scalar("date", "Date", date, "1969-12-31", "1900-01-01", "2150-01-01"),
+      scalar("date32", "Date32", date, "1899-12-31", "1000-01-01", "2300-01-01"),
+      scalar("datetime", "DateTime", timestamp(), "1969-12-31 23:59:59", "1900-01-01 00:00:00", "2107-01-01 00:00:00"),
+      scalar(
+        "datetime64_3",
+        "DateTime64(3)",
+        timestamp(),
+        "1899-12-31 23:59:59.999",
+        "1000-01-01 00:00:00.000",
+        "2300-01-01 00:00:00.000"
+      ),
+      scalar("uint8", "UInt8", smallint, "-1", "256", "-128"),
+      scalar("uint16", "UInt16", int, "-1", "65536", "-32768"),
+      scalar("uint32", "UInt32", bigint, "-1", "4294967296", "-2147483648"),
+      scalar("uint64", "UInt64", decimal(20, 0), "-1", "18446744073709551616", "-9223372036854775808")
+    )
+  )
+
+  /** The tables only the write tests use. */
+  def writeOnly(sparkVersion: String): Seq[TypeTable] = Seq(outOfRangeTable)
+
   /** The tables with a type Spark can't hold. */
   def unsupported(sparkVersion: String): Seq[TypeTable] =
     unsupportedTables.filter(table => sparkVersion.startsWith(table.spark))
@@ -344,10 +378,11 @@ object TypeTables {
     clickhouseType: String,
     sql: String,
     since: Option[String] = None,
-    spark: String = ""
+    spark: String = "",
+    settings: Map[String, String] = Map.empty
   ): TypeTable = {
     val column = TypeColumn(name, clickhouseType, "unsupported", Seq.fill(3)(Unreadable(sql)))
-    TypeTable(s"unsupported_$name", Seq(column), since = since, spark = spark)
+    TypeTable(s"unsupported_$name", Seq(column), settings, since, spark)
   }
 
   /** The value in a VALUES list. */

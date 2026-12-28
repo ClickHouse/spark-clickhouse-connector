@@ -22,7 +22,7 @@ import org.apache.spark.unsafe.types.VariantVal
  * Shared test cases for both JSON and Binary writers.
  * Subclasses only need to configure the write format.
  */
-trait ClickHouseWriterTestBase extends SparkClickHouseSingleTest {
+trait ClickHouseWriterTestBase extends ClickHouseWriteTypeBench {
 
   import testImplicits._
 

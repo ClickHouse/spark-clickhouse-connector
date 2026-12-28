@@ -37,7 +37,7 @@ package com.clickhouse.spark
  * Enum8, Enum16                                 works                works                           works
  * FixedString                                   works                works                           works
  *   bytes that are not UTF-8                    fails                replaced (#642)                 works
- * Interval*                                     fails                fails                           fails
+ * IntervalYear to IntervalSecond                fails                fails                           fails
  * Nullable, Array, Tuple                        works                works                           works
  * Map                                           works                works                           works
  *   key that is not a string in Spark           fails                works                           works
@@ -58,7 +58,9 @@ package com.clickhouse.spark
  *   named Tuple                                 works                becomes an array                works
  *   Date, DateTime or Enum                      works                fails                           works
  * Variant on Spark 3.x                          not supported        not supported                   not supported
- * Time, BFloat16, Dynamic, Point                not supported        not supported                   not supported
+ * Time, Time64, BFloat16, Dynamic, Point,       not supported        not supported                   not supported
+ * Polygon, AggregateFunction, Nested,
+ * IntervalWeek, IntervalQuarter
  * }}}
  *
  * Reading a column that is not supported fails with its name and type, the rest of its table works.
@@ -85,7 +87,7 @@ object KnownReadDifferences {
     json("a JSON column is an empty string (#639)", "json_.*|nested_types.*document.*", spark = "3."),
     binary("a JSON column is the text of a Java object (#639)", "json_.*|nested_types.*document.*", spark = "3."),
 
-    every("intervals have a Spark type, but no reader reads them", ".*interval.*"),
+    every("intervals have a Spark type, but no reader reads them", "(?!unsupported_).*interval.*"),
     every("a NULL Variant fails", "variant_types.nullable_.*"),
     every("a Decimal of more than 38 digits makes the whole table unreadable (#638)", "unsupported_decimal_76_10.*"),
 
