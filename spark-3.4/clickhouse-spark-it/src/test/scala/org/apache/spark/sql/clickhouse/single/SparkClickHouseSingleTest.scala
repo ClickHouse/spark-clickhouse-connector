@@ -109,8 +109,10 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     .set("spark.sql.catalog.clickhouse.user", clickhouseUser)
     .set("spark.sql.catalog.clickhouse.password", clickhousePassword)
     .set("spark.sql.catalog.clickhouse.database", clickhouseDatabase)
+    .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_create_if_not_exists", isCloud.toString)
     .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_wait_for_async_insert", "1")
     .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert_deduplicate", "0")
+    .setAll(cloudInsertOptions.map { case (k, v) => s"spark.sql.catalog.clickhouse.$k" -> v })
     .set("spark.sql.catalog.clickhouse.option.ssl", isSslEnabled.toString)
     // extended configurations
     .set("spark.clickhouse.write.batchSize", "2")
@@ -121,6 +123,9 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     .set("spark.clickhouse.read.format", "json")
     .set("spark.clickhouse.write.format", "json")
     .setAll(cloudReadSettings)
+
+  private def cloudInsertOptions: Map[String, String] =
+    if (isCloud) Map("option.clickhouse_setting_deduplicate_insert" -> "disable") else Map.empty
 
   /**
    * On Cloud a read may be routed to a replica that has not yet caught up with a just-committed
@@ -148,10 +153,11 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     "user" -> clickhouseUser,
     "password" -> clickhousePassword,
     "database" -> clickhouseDatabase,
+    "option.clickhouse_setting_create_if_not_exists" -> isCloud.toString,
     "option.clickhouse_setting_wait_for_async_insert" -> "1",
     "option.clickhouse_setting_async_insert_deduplicate" -> "0",
     "option.ssl" -> isSslEnabled.toString
-  )
+  ) ++ cloudInsertOptions
 
   def withTable(
     db: String,
