@@ -150,14 +150,19 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
 
   /**
    * Settings sent with both the connector's write and the oracle `INSERT ... SELECT`. `golden` pins a few stored values,
-   * keyed by the row's label. `requiredSetting` skips the scenario on servers without that setting.
+   * keyed by the row's label. `requiredSetting` skips the scenario on servers without that setting, and `parses` on
+   * servers whose own INSERT, with these settings, does not store this literal in a JSON path of this type.
    */
   private case class Scenario(
     name: String,
     settings: Map[String, String],
     requiredSetting: Option[String] = None,
+    parses: Option[(String, String)] = None,
     golden: Map[String, String] = Map.empty
   )
+
+  /** ISO 8601 with Z, which older ClickHouse (25.3) does not parse in a JSON path, even with best_effort. */
+  private val isoWithZ = Some("DateTime('UTC')" -> "\"2026-12-16T13:32:47Z\"")
 
   private val bestEffortGolden = Map(
     ("DateTime64(3, 'UTC') <- \"" + ts + "Z\"") -> "2026-12-16 13:32:47.736",
@@ -182,12 +187,14 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
     Scenario(
       "date_time_input_format=best_effort",
       Map("date_time_input_format" -> "best_effort"),
+      parses = isoWithZ,
       golden = bestEffortGolden
     ),
     Scenario(
       rawValueScenario,
       Map("date_time_input_format" -> "best_effort", "input_format_read_datetime_number_as_raw_value" -> "1"),
       requiredSetting = Some("input_format_read_datetime_number_as_raw_value"),
+      parses = isoWithZ,
       golden = bestEffortGolden + ("DateTime64(3, 'UTC') <- 1797427967736" -> "2026-12-16 13:32:47.736")
     )
   )
@@ -237,6 +244,17 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
   private def serverHasSetting(name: String): Boolean =
     queryStrings(s"SELECT count() AS c FROM system.settings WHERE name = ${sqlString(name)}")
       .exists(json => org.apache.spark.sql.clickhouse.TestUtils.om.readTree(json).get("c").asText.toLong > 0)
+
+  /** Whether ClickHouse's own INSERT, with `settings`, stores `literal` in a JSON path of `chType`. */
+  private def serverParses(db: String, chType: String, literal: String, settings: Map[String, String]): Boolean = {
+    val probe = s"`$db`.`json_parse_probe`"
+    try Try {
+        runClickHouseSQL(s"CREATE TABLE $probe (data JSON(p $chType)) ENGINE = Memory")
+        val doc = sqlString(s"""{"p": $literal}""")
+        runClickHouseSQL(s"INSERT INTO $probe SELECT * FROM values('data String', ($doc))", withSettings(settings))
+      }.isSuccess
+    finally runClickHouseSQL(s"DROP TABLE IF EXISTS $probe")
+  }
 
   /** Types a supported server may lack, and are then skipped; any other type the server refuses fails the test. */
   private val optionalTypes = Set("Time", "Time64(3)")
@@ -341,6 +359,9 @@ abstract class ClickHouseJsonColumnWriteSuite extends SparkClickHouseSingleTest 
       val (oracleTbl, connectorTbl) = ("json_oracle", "json_connector")
       try {
         if (!useSuiteLevelDatabase) runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+        scenario.parses.foreach { case (chType, literal) =>
+          assume(serverParses(db, chType, literal, scenario.settings), s"ClickHouse does not parse $literal as $chType")
+        }
         val (paths, refused) = supportedTypedPaths(db)
         val unexpectedlyRefused = refused.filterNot(optionalTypes.contains)
         if (unexpectedlyRefused.nonEmpty)

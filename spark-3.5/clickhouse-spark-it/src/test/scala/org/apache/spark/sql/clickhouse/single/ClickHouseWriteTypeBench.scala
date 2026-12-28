@@ -17,11 +17,13 @@ package org.apache.spark.sql.clickhouse.single
 import com.clickhouse.spark.{KnownWriteDifferences, TypeTables}
 import com.clickhouse.spark.TypeTables.{Json, Scalar, Tuple, TypeColumn, TypeTable}
 import com.clickhouse.spark.exception.CHClientException
+import com.fasterxml.jackson.databind.JsonNode
 import org.apache.spark.SPARK_VERSION
 import org.apache.spark.sql.{Row, SaveMode}
 import org.apache.spark.sql.clickhouse.TestUtils
 import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StringType, StructType}
 
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Paths}
 import scala.collection.JavaConverters._
 import scala.collection.mutable
@@ -38,25 +40,44 @@ import scala.util.{Failure, Success, Try}
  */
 trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
 
-  /** A table Spark writes: a table of TypeTables, written with `confs`, into `<name>_written`. */
-  private case class WriteTable(table: TypeTable, name: String, confs: Map[String, String] = Map.empty)
+  /**
+   * A table Spark writes: the columns of a table of TypeTables that `only` keeps, written with `confs`, into
+   * `<name>_written`. With `options`, through the `clickhouse` data source with these options, not the catalog.
+   */
+  private case class WriteTable(
+    table: TypeTable,
+    name: String,
+    confs: Map[String, String] = Map.empty,
+    only: TypeColumn => Boolean = _ => true,
+    options: Option[Map[String, String]] = None
+  ) {
+    def columns: Seq[TypeColumn] = table.columns.filter(only)
+  }
 
   private val writeTables: Seq[WriteTable] = {
-    val tables = TypeTables.supported(SPARK_VERSION)
+    val tables = TypeTables.supported(SPARK_VERSION) ++ TypeTables.writeOnly(SPARK_VERSION)
+    def variants(suffix: String, confs: (String, String)*)(keep: TypeColumn => Boolean): Seq[WriteTable] =
+      tables.filter(_.columns.exists(keep)).map(t => WriteTable(t, s"${t.name}_$suffix", confs.toMap, keep))
     // JSON is a string on Spark 3.x. On Spark 4.x it is a Variant, or a string with read.jsonAs=string.
     val jsonAsString =
       if (SPARK_VERSION.startsWith("3.")) Nil
-      else tables.filter(_.name.startsWith("json_"))
-        .map(t => WriteTable(t, s"${t.name}_as_string", Map("spark.clickhouse.read.jsonAs" -> "string")))
-    tables.map(t => WriteTable(t, t.name)) ++ jsonAsString
+      else variants("as_string", "spark.clickhouse.read.jsonAs" -> "string")(_ => true)
+        .filter(_.table.name.startsWith("json_"))
+    // the columns of a type, but not in JSON or a Variant, which hold their values as JSON
+    def of(name: String)(c: TypeColumn): Boolean =
+      c.clickhouseType.contains(name) && !c.clickhouseType.contains("JSON") && !c.clickhouseType.contains("Variant")
+    // a catalog time zone, which the writers format times in, that is not UTC, nor a whole number of hours from it
+    val kolkata = variants("in_kolkata")(of("Date")).map(_.copy(options = Some(Map("timezone" -> "Asia/Kolkata"))))
+    val fixedStringAs = "spark.clickhouse.read.fixedStringAs" -> "string"
+    val fixedStringAsString = variants("fixed_string_as_string", fixedStringAs)(of("FixedString"))
+    tables.map(t => WriteTable(t, t.name)) ++ jsonAsString ++ kolkata ++ fixedStringAsString
   }
 
-  (TypeTables.supported(SPARK_VERSION) ++ TypeTables.unsupported(SPARK_VERSION)).foreach { table =>
-    test(s"${table.name}: ClickHouse accepts the rows")(insert(table).get)
-  }
+  (TypeTables.supported(SPARK_VERSION) ++ TypeTables.writeOnly(SPARK_VERSION) ++ TypeTables.unsupported(SPARK_VERSION))
+    .foreach(table => test(s"${table.name}: ClickHouse accepts the rows")(insert(table).get))
 
   writeTables.foreach { w =>
-    w.table.columns.foreach { column =>
+    w.columns.foreach { column =>
       testWrite(w.table, s"${w.name}.${column.name}: ${column.clickhouseType}") {
         val expected = inserted(w.table)(column.name)
         val result = written(w)(column.name)
@@ -65,13 +86,17 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
       }
     }
 
-    testWrite(w.table, s"${w.name}: the whole table, through the catalog and df.write") {
-      val columns = w.table.columns.filter(knownDifference(w, _).isEmpty)
+    // a table with `options` only through the data source: the catalog has no options of its own for one test
+    val paths = if (w.options.isEmpty) "the catalog and df.write" else "df.write"
+    testWrite(w.table, s"${w.name}: the whole table, through $paths") {
+      val columns = w.columns.filter(knownDifference(w, _).isEmpty)
       assume(columns.nonEmpty, "every column has a known difference")
       val expected = inserted(w.table)
-      Seq(false, true).foreach { provider =>
-        val table = w.table.copy(name = s"${w.name}_${if (provider) "provider" else "catalog"}", columns = columns)
-        write(table, w.confs, provider).get
+      val writes = if (w.options.isEmpty) Seq(None, Some(Map.empty[String, String])) else Seq(w.options)
+      writes.foreach { options =>
+        val table =
+          w.table.copy(name = s"${w.name}_${if (options.isEmpty) "catalog" else "provider"}", columns = columns)
+        write(table, w.confs, options).get
         val values = stored(table.name, columns)
         columns.foreach(c => assert(values(c.name) === expected(c.name), c.name))
       }
@@ -91,7 +116,7 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
         }
         assert(error.getMessage.contains(s"`${column.name}` ${column.clickhouseType}"))
         spark.createDataFrame(Seq(Row(0)).asJava, StructType(schema.fields.take(1))).writeTo(path).append()
-        assert(spark.table(path).count() === 1)
+        eventuallyOnCloud(assert(spark.table(path).count() === 1))
         schema(column.name).dataType.catalogString
       }
       val text = result.fold(e => s"FAILS ${rootCause(e)}", identity)
@@ -132,32 +157,45 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
 
   /**
    * What ClickHouse stores when Spark writes the table, by column. Writes it for the first test that needs it. If the
-   * table fails, each column is written to a table of its own, to see which ones fail.
+   * table fails, the columns without a known difference are written together, and the others each to a table of its
+   * own, to see which ones fail. If those without a known difference fail together, they too are written one by one.
    */
   private def written(w: WriteTable): Map[String, Try[Seq[String]]] =
     writtenTables.getOrElseUpdate(
       w.name, {
-        val table = w.table.copy(name = s"${w.name}_written")
-        write(table, w.confs) match {
-          case Success(_) =>
-            Try(stored(table.name, table.columns)) match {
-              case Success(values) => table.columns.map(c => c.name -> Success(values(c.name))).toMap
-              case Failure(e) => table.columns.map(c => c.name -> Failure(e)).toMap
+        val table = w.table.copy(name = s"${w.name}_written", columns = w.columns)
+        def alone(c: TypeColumn): (String, Try[Seq[String]]) = {
+          val single = table.copy(name = s"${table.name}_${c.name}", columns = Seq(c))
+          c.name -> write(single, w.confs, w.options).map(_ => stored(single.name, single.columns)(c.name))
+        }
+        def together(name: String, columns: Seq[TypeColumn]): Option[Map[String, Try[Seq[String]]]] = {
+          val group = table.copy(name = name, columns = columns)
+          write(group, w.confs, w.options).toOption.map { _ =>
+            Try(stored(group.name, columns)) match {
+              case Success(values) => columns.map(c => c.name -> Success(values(c.name))).toMap
+              case Failure(e) => columns.map(c => c.name -> Failure(e)).toMap
             }
-          case Failure(_) =>
-            table.columns.map { c =>
-              val single = table.copy(name = s"${table.name}_${c.name}", columns = Seq(c))
-              c.name -> write(single, w.confs).map(_ => stored(single.name, single.columns)(c.name))
-            }.toMap
+          }
+        }
+        together(table.name, table.columns).getOrElse {
+          val (known, others) = table.columns.partition(knownDifference(w, _).isDefined)
+          val good =
+            if (others.isEmpty) Map.empty[String, Try[Seq[String]]]
+            else together(s"${table.name}_together", others).getOrElse(others.map(alone).toMap)
+          good ++ known.map(alone).toMap
         }
       }
     )
 
   /**
    * Creates the table, and writes its rows with Spark: the values of TypeTables as Spark holds them. Through the
-   * catalog, or with `provider` through the `clickhouse` data source.
+   * catalog, or with `options` through the `clickhouse` data source with these options.
    */
-  private def write(table: TypeTable, confs: Map[String, String], provider: Boolean = false): Try[Unit] = Try {
+  private def write(
+    table: TypeTable,
+    confs: Map[String, String],
+    options: Option[Map[String, String]] = None
+  ): Try[Unit] = Try {
     createTable(table)
     val settings = Seq(
       "spark.sql.session.timeZone" -> "UTC",
@@ -168,14 +206,16 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
     withSQLConf(settings: _*) {
       val name = s"$testDatabaseName.${table.name}"
       val schema = spark.table(name).schema
-      val rows = (0 to 2).map { id =>
+      val rows = (0 until rowCount).map { id =>
         Row.fromSeq(id +: table.columns.map(c => toSpark(c.rows(id), schema(c.name).dataType)))
       }
       // one task, so one insert
       val df = spark.createDataFrame(rows.asJava, schema).coalesce(1)
-      if (!provider) df.writeTo(name).append()
-      else df.write.format("clickhouse").mode(SaveMode.Append).options(cmdRunnerOptions)
-        .option("database", testDatabaseName).option("table", table.name).save()
+      options match {
+        case None => df.writeTo(name).append()
+        case Some(extra) => df.write.format("clickhouse").mode(SaveMode.Append).options(cmdRunnerOptions ++ extra)
+            .option("database", testDatabaseName).option("table", table.name).save()
+      }
     }
   }
 
@@ -188,6 +228,7 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
   /** A value of TypeTables as Spark holds it in a column of `dataType`. */
   private def toSpark(value: Any, dataType: DataType): Any = (value, dataType) match {
     case (null, _) => null
+    case (Scalar(_, bytes: Array[Byte]), StringType) => new String(bytes, UTF_8)
     case (Scalar(_, spark), _) => spark
     case (items: Seq[_], ArrayType(element, _)) => items.map(toSpark(_, element))
     case (entries: Map[_, _], MapType(key, element, _)) =>
@@ -204,13 +245,20 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
     if (json.sql.startsWith("'")) json.sql.substring(1, json.sql.length - 1).replaceAll("\\\\(.)", "$1")
     else json.document
 
-  /** The columns of a table as ClickHouse prints them, in the order of the ids. A few at a time, as rows are long. */
+  /**
+   * The columns of a table as ClickHouse prints them, in the order of the ids. A few at a time, as rows are long. All
+   * the rows have to be there: on Cloud, a replica may not have them yet right after the write.
+   */
   private def stored(table: String, columns: Seq[TypeColumn]): Map[String, Seq[String]] =
     columns.grouped(20).flatMap { group =>
       val expressions = group.map(c => s"${describe(c)} AS `${c.name}`")
-      // each row as JSON text: the client's own JSON objects are of the shaded Jackson in the runtime jar
-      val rows = runClickHouseSQL(s"SELECT ${expressions.mkString(", ")} FROM `$testDatabaseName`.`$table` ORDER BY id")
-        .collect().map(row => TestUtils.om.readTree(row.getString(0))).toSeq
+      val sql = s"SELECT ${expressions.mkString(", ")} FROM `$testDatabaseName`.`$table` ORDER BY id"
+      var rows = Seq.empty[JsonNode]
+      eventuallyOnCloud {
+        // each row as JSON text: the client's own JSON objects are of the shaded Jackson in the runtime jar
+        rows = runClickHouseSQL(sql).collect().map(row => TestUtils.om.readTree(row.getString(0))).toSeq
+        assert(rows.length === rowCount, s"rows of $table")
+      }
       group.map { c =>
         c.name -> rows.map { row =>
           val node = row.get(c.name)
@@ -218,6 +266,9 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
         }
       }
     }.toMap
+
+  /** The rows of each table of TypeTables: ids 0, 1 and 2. */
+  private val rowCount = 3
 
   /** The column as ClickHouse prints it. A FixedString in hex, as its bytes need not be UTF-8. */
   private def describe(column: TypeColumn): String = {
@@ -247,7 +298,17 @@ trait ClickHouseWriteTypeBench extends SparkClickHouseSingleTest {
   }
 
   private def knownDifference(w: WriteTable, column: TypeColumn): Option[String] =
-    KnownWriteDifferences.cause(writeFormat, SPARK_VERSION, serverVersion, w.name, column.name)
+    KnownWriteDifferences.cause(writeFormat, SPARK_VERSION, serverVersion, serverSetting, w.name, column.name)
+
+  private val serverSettings = mutable.Map.empty[String, Option[String]]
+
+  /** The value of a ClickHouse setting for the user the tests write as, if the server has it. */
+  private def serverSetting(name: String): Option[String] =
+    serverSettings.getOrElseUpdate(
+      name,
+      runClickHouseSQL(s"SELECT value FROM system.settings WHERE name = '$name'").collect()
+        .map(row => TestUtils.om.readTree(row.getString(0)).get("value").asText).headOption
+    )
 
   /** Checks a column. One with a known difference has to fail: its test is pending until it writes right. */
   private def check(w: WriteTable, column: TypeColumn)(assertion: => Unit): Unit =
