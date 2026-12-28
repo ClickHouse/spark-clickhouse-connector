@@ -49,6 +49,8 @@ class ClickHouseArrowSelectItemSuite extends AnyFunSuite {
     assert(select(DecimalType(38, 0)) === "toDecimal128(`c`, 0)")
     assert(select(VariantType) === "toJSONString(`c`)")
     assert(select(NullType, nullable = true) === "CAST(`c` AS Nullable(UInt8))")
+    assert(select(MapType(NullType, NullType)) ===
+      "mapApply((__spark_k0, __spark_v0) -> (CAST(__spark_k0 AS UInt8), CAST(__spark_v0 AS Nullable(UInt8))), `c`)")
   }
 
   test("only the elements that need it are converted inside arrays, maps and tuples") {

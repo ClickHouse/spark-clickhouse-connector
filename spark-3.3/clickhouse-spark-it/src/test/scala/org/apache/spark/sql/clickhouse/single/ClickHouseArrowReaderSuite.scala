@@ -707,18 +707,21 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
   }
 
   // only a query has a column of this type, a table cannot
-  test("a Nothing column is NULL") {
+  test("a Nothing column is NULL, and a map of Nothing is empty") {
     val db = if (useSuiteLevelDatabase) testDatabaseName else "test_db"
     val view = "arrow_nothing_view"
     try {
       if (!useSuiteLevelDatabase) {
         runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
       }
-      runClickHouseSQL(s"CREATE VIEW `$db`.`$view` AS SELECT toInt32(number) AS key, NULL AS n FROM numbers(2)")
+      runClickHouseSQL(
+        s"CREATE VIEW `$db`.`$view` AS SELECT toInt32(number) AS key, NULL AS n, map() AS m FROM numbers(2)"
+      )
       if (isCloud) Thread.sleep(1000)
 
       assert(spark.table(s"$db.$view").schema("n").dataType === NullType)
       checkRead(s"SELECT key, n FROM $db.$view ORDER BY key", Seq(Row(0, null), Row(1, null)))
+      checkRead(s"SELECT key, m FROM $db.$view ORDER BY key", Seq(Row(0, Map()), Row(1, Map())))
     } finally {
       runClickHouseSQL(s"DROP VIEW IF EXISTS `$db`.`$view`")
       if (!useSuiteLevelDatabase) {

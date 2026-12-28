@@ -87,6 +87,8 @@ object ClickHouseArrowQuery {
         }
         val isNull = if (nullable) Seq(s"isNull($value)") else Nil
         (isNull ++ elements).mkString("tuple(", ", ", ")")
+      // ClickHouse allows no Nullable map key
+      case NullType if !nullable => s"CAST($value AS UInt8)"
       case _ => Conversions(dataType)(value)
     }
 
