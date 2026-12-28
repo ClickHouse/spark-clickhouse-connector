@@ -25,7 +25,9 @@ object ClickHouseArrowQuery {
     "output_format_arrow_compression_method" -> "none",
     "output_format_arrow_low_cardinality_as_dictionary" -> "0",
     "output_format_arrow_string_as_string" -> "1",
-    "output_format_arrow_fixed_string_as_fixed_byte_array" -> "1"
+    "output_format_arrow_fixed_string_as_fixed_byte_array" -> "1",
+    // JSON read as string has a plain `/`, as with the other formats; ClickHouse writes `\/` by default
+    "output_format_json_escape_forward_slashes" -> "0"
   ).map { case (name, value) => ClientConfigProperties.serverSetting(name) -> value }
 
   // how ClickHouse converts the values Arrow cannot carry as their Spark type

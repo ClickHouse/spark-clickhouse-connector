@@ -369,6 +369,16 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
     }
   }
 
+  test("JSON read as string keeps its slashes") {
+    withSQLConf("spark.clickhouse.read.jsonAs" -> "string") {
+      withKVTable("test_db", "arrow_json_slashes", valueColDef = "JSON") { (db, tbl) =>
+        runClickHouseSQL(s"""INSERT INTO `$db`.`$tbl` VALUES (1, '{"url": "http://a/b"}')""")
+        checkRead(s"SELECT value FROM $db.$tbl", Seq(Row("""{"url":"http://a/b"}""")))
+        checkRead(s"SELECT key FROM $db.$tbl WHERE instr(value, 'http://a/b') > 0", Seq(Row(1)))
+      }
+    }
+  }
+
   test("nested values") {
     withColumns(
       "arrow_nested",
