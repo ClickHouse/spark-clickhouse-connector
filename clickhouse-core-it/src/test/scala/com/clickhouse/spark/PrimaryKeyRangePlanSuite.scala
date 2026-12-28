@@ -15,7 +15,7 @@
 package com.clickhouse.spark
 
 import com.clickhouse.client.ClickHouseProtocol.HTTP
-import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseProvider, ClickHouseSingleMixIn}
+import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseProvider, ClickHouseRetryMixIn, ClickHouseSingleMixIn}
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.split.primarykey.{
@@ -28,6 +28,7 @@ import com.clickhouse.spark.read.split.primarykey.{
 }
 import com.clickhouse.spark.read.split.primarykey.PrimaryKeySplitSettings.{RowsPerTask, Tasks}
 import com.clickhouse.spark.spec.{NodeSpec, TableSpec}
+import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.tags.Cloud
 
@@ -40,13 +41,28 @@ class ClickHouseCloudPrimaryKeyRangePlanSuite extends PrimaryKeyRangePlanSuite w
 
 class ClickHouseSinglePrimaryKeyRangePlanSuite extends PrimaryKeyRangePlanSuite with ClickHouseSingleMixIn
 
-abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvider {
+abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with BeforeAndAfterAll with ClickHouseProvider {
 
   private val granule = 64
   private val rows = 20000
   private val noCutPoint = "the primary index yields no cut point within the filters"
   private val notRebuilt =
     "the primary key starts with an entry whose SQL can't be rebuilt from its name in the primary index"
+  private val database = s"test_db_${System.currentTimeMillis()}_${UUID.randomUUID().toString.split("-").head}"
+
+  override def beforeAll(): Unit = {
+    super.beforeAll()
+    withNodeClient() { client =>
+      ClickHouseRetryMixIn.createDatabaseWithRetry(database, client.syncQueryAndCheckOutputJSONEachRow(_))
+    }
+    if (isCloud) Thread.sleep(2000)
+  }
+
+  override def afterAll(): Unit =
+    try withNodeClient() { client =>
+        ClickHouseRetryMixIn.dropDatabaseWithRetry(database, client.syncQueryAndCheckOutputJSONEachRow(_))
+      }
+    finally super.afterAll()
 
   Seq(
     "Int32" -> s"toInt32(number) - ${rows / 2}",
@@ -514,9 +530,9 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
 
     lazy val spec: TableSpec = {
       val row =
-        records(s"SELECT engine, primary_key FROM system.tables WHERE database = 'default' AND name = '$name'").head
+        records(s"SELECT engine, primary_key FROM system.tables WHERE database = '$database' AND name = '$name'").head
       TableSpec(
-        database = "default",
+        database = database,
         name = name,
         uuid = "",
         engine = row.get("engine").asText,
@@ -541,7 +557,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     }
 
     private lazy val columns: Map[String, String] =
-      records(s"SELECT name, type FROM system.columns WHERE database = 'default' AND table = '$name'")
+      records(s"SELECT name, type FROM system.columns WHERE database = '$database' AND table = '$name'")
         .map(row => row.get("name").asText -> row.get("type").asText).toMap
 
     // `slices` tasks, data permitting
@@ -565,7 +581,7 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     // the table as planned for a read with these server passthrough settings
     def withServerPassthroughSettings(settings: String): Table = copy(serverPassthroughSettings = Some(settings))
 
-    def count(where: String): Long = records(s"SELECT count() AS c FROM `default`.`$name` WHERE $where")
+    def count(where: String): Long = records(s"SELECT count() AS c FROM `$database`.`$name` WHERE $where")
       .head.get("c").asLong
 
     // every row in exactly one range, checked row by row and through the primary index
@@ -603,18 +619,18 @@ abstract class PrimaryKeyRangePlanSuite extends AnyFunSuite with ClickHouseProvi
     finally client.syncQueryAndCheckOutputJSONEachRow(s"DROP SETTINGS PROFILE IF EXISTS `$profile`")
   }
 
-  /** Creates `default.<random name>` as `ddl`, fills it from `select` and drops it after `f`. */
+  /** Creates a table with a random name as `ddl`, fills it from `select` and drops it after `f`. */
   private def withTable(ddl: String, select: String)(f: Table => Unit): Unit = withNodeClient() { implicit client =>
     val name = s"pk_range_${UUID.randomUUID().toString.replace("-", "")}"
-    client.syncQueryAndCheckOutputJSONEachRow(s"CREATE TABLE IF NOT EXISTS `default`.`$name` $ddl")
+    client.syncQueryAndCheckOutputJSONEachRow(s"CREATE TABLE IF NOT EXISTS `$database`.`$name` $ddl")
     if (isCloud) Thread.sleep(1000)
     try {
-      client.syncQueryAndCheckOutputJSONEachRow(s"INSERT INTO `default`.`$name` $select")
+      client.syncQueryAndCheckOutputJSONEachRow(s"INSERT INTO `$database`.`$name` $select")
       val table = Table(name)
       // each Cloud query may reach another replica, and mergeTreeIndex ignores select_sequential_consistency
       if (isCloud && table.spec.engine.endsWith("MergeTree"))
-        client.syncQueryAndCheckOutputJSONEachRow(s"SYSTEM SYNC REPLICA ON CLUSTER default `default`.`$name`")
+        client.syncQueryAndCheckOutputJSONEachRow(s"SYSTEM SYNC REPLICA ON CLUSTER default `$database`.`$name`")
       f(table)
-    } finally client.syncQueryAndCheckOutputJSONEachRow(s"DROP TABLE IF EXISTS `default`.`$name`")
+    } finally client.syncQueryAndCheckOutputJSONEachRow(s"DROP TABLE IF EXISTS `$database`.`$name`")
   }
 }
