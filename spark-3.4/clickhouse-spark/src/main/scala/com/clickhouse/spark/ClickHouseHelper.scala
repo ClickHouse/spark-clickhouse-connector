@@ -15,6 +15,7 @@
 package com.clickhouse.spark
 
 import com.clickhouse.client.ClickHouseProtocol
+import com.clickhouse.spark.exception.{CHClientException, CHException}
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.NullNode
 import org.apache.spark.sql.catalyst.SQLConfHelper
@@ -24,10 +25,19 @@ import org.apache.spark.sql.clickhouse.{ClickHouseUnsupportedType, SchemaUtils}
 import org.apache.spark.sql.connector.catalog.Identifier
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
-import com.clickhouse.spark.Constants._
-import com.clickhouse.spark.Utils.dateTimeFmt
+import Constants._
 import com.clickhouse.spark.client.NodeClient
-import com.clickhouse.spark.exception.{CHClientException, CHException}
+import Utils.dateTimeFmt
+import com.clickhouse.spark.spec.{
+  ClusterSpec,
+  DatabaseSpec,
+  NoPartitionSpec,
+  NodeSpec,
+  PartitionSpec,
+  ReplicaSpec,
+  ShardSpec,
+  TableSpec
+}
 import com.clickhouse.spark.spec._
 
 import java.time.{LocalDateTime, ZoneId}
@@ -37,10 +47,10 @@ import scala.collection.JavaConverters._
 trait ClickHouseHelper extends SQLConfHelper with Logging {
 
   @volatile lazy val DEFAULT_ACTION_IF_NO_SUCH_DATABASE: String => Unit =
-    (db: String) => throw new NoSuchNamespaceException(db)
+    (db: String) => throw new NoSuchNamespaceException(Array(db))
 
   @volatile lazy val DEFAULT_ACTION_IF_NO_SUCH_TABLE: (String, String) => Unit =
-    (database, table) => throw new NoSuchTableException(s"$database.$table")
+    (database, table) => throw new NoSuchTableException(database, table)
 
   def clientQueryTimeoutMs: Long = conf.getConf(CLIENT_QUERY_TIMEOUT)
 
@@ -85,6 +95,23 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     )
   }
 
+  def queryMacrosSpec()(implicit nodeClient: NodeClient): Seq[MacrosSpec] = {
+    val macrosOutput = nodeClient.syncQueryAndCheckOutputJSONEachRow(
+      """ SELECT
+        |  `macro`,       -- String
+        |  `substitution` -- String
+        | FROM `system`.`macros`
+        |""".stripMargin
+    )
+
+    macrosOutput.records
+      .map { row =>
+        val name = row.get("macro").asText
+        val substitution = row.get("substitution").asText
+        MacrosSpec(name, substitution)
+      }
+  }
+
   def queryClusterSpecs(nodeSpec: NodeSpec)(implicit nodeClient: NodeClient): Seq[ClusterSpec] = {
     val clustersOutput = nodeClient.syncQueryAndCheckOutputJSONEachRow(
       """ SELECT
@@ -125,23 +152,6 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
           }.toArray
         ClusterSpec(cluster, shards)
       }.toSeq
-  }
-
-  def queryMacrosSpec()(implicit nodeClient: NodeClient): Seq[MacrosSpec] = {
-    val macrosOutput = nodeClient.syncQueryAndCheckOutputJSONEachRow(
-      """ SELECT
-        |  `macro`,       -- String
-        |  `substitution` -- String
-        | FROM `system`.`macros`
-        |""".stripMargin
-    )
-
-    macrosOutput.records
-      .map { row =>
-        val name = row.get("macro").asText
-        val substitution = row.get("substitution").asText
-        MacrosSpec(name, substitution)
-      }
   }
 
   def queryDatabaseSpec(
