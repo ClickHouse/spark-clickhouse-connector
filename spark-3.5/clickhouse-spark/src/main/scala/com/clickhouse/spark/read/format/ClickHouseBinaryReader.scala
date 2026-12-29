@@ -14,7 +14,8 @@
 
 package com.clickhouse.spark.read.format
 
-import com.clickhouse.client.api.data_formats.internal.BinaryStreamReader
+import com.clickhouse.client.api.ClientConfigProperties
+import com.clickhouse.client.api.data_formats.internal.{BinaryStreamReader, StringValue}
 import com.clickhouse.client.api.data_formats.{ClickHouseBinaryFormatReader, RowBinaryWithNamesAndTypesFormatReader}
 import com.clickhouse.client.api.query.{GenericRecord, Records}
 
@@ -39,6 +40,7 @@ import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.UTF8String
 
 import java.io.InputStream
+import java.nio.charset.StandardCharsets
 import java.time.{LocalDate, ZoneOffset, ZonedDateTime}
 import java.util
 import java.util.concurrent.TimeUnit
@@ -50,6 +52,16 @@ class ClickHouseBinaryReader(
 ) extends ClickHouseReader[GenericRecord](scanJob, part) {
 
   override val format: String = "RowBinaryWithNamesAndTypes"
+
+  // With binary_string_support the client returns top-level String and FixedString values as StringValue holding
+  // the raw bytes, so a FixedString that is not valid UTF-8 (a hash, say) reaches BinaryType unchanged. Only set when
+  // a FixedString is read as BinaryType.
+  override def querySettings: Map[String, String] =
+    if (readSchema.fields.exists(_.dataType == BinaryType)) {
+      Map(ClientConfigProperties.BINARY_STRING_SUPPORT.getKey -> "true")
+    } else {
+      Map.empty
+    }
 
   lazy val streamOutput: Iterator[GenericRecord] = {
     val inputString: InputStream = resp.getInputStream
@@ -124,7 +136,12 @@ class ClickHouseBinaryReader(
           case _ => value.asInstanceOf[LocalDate]
         }
         localDate.toEpochDay.toInt
-      case BinaryType => value.asInstanceOf[String].getBytes
+      case BinaryType =>
+        value match {
+          case stringValue: StringValue => stringValue.toByteArray
+          // nested values are still decoded to String by the client
+          case _ => value.asInstanceOf[String].getBytes(StandardCharsets.UTF_8)
+        }
       case ArrayType(_dataType, _nullable) =>
         // Java client returns BinaryStreamReader.ArrayValue for arrays
         val arrayVal = value.asInstanceOf[BinaryStreamReader.ArrayValue]
