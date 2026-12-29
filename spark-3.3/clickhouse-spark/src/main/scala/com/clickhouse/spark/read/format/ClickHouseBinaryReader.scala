@@ -29,7 +29,14 @@ import com.clickhouse.data.value.{
   ClickHouseMapValue,
   ClickHouseStringValue
 }
-import com.clickhouse.data.{ClickHouseArraySequence, ClickHouseRecord, ClickHouseValue}
+import com.clickhouse.data.{
+  ClickHouseArraySequence,
+  ClickHouseColumn,
+  ClickHouseDataType,
+  ClickHouseRecord,
+  ClickHouseValue
+}
+import com.clickhouse.spark.IPv6Text
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseReader, ScanJobDescription}
 import org.apache.spark.sql.catalyst.InternalRow
@@ -69,14 +76,14 @@ class ClickHouseBinaryReader(
       var i: Int = 0
       while (i < size) {
         val v: Object = record.getObject(i + 1)
-        values(i) = decodeValue(v, readSchema.fields(i))
+        values(i) = decodeValue(v, readSchema.fields(i), record.getSchema.getColumns.get(i))
         i = i + 1
       }
     }
     new GenericInternalRow(values)
   }
 
-  private def decodeValue(value: Object, structField: StructField): Any = {
+  private def decodeValue(value: Object, structField: StructField, column: ClickHouseColumn): Any = {
     if (value == null) {
       // should we check `structField.nullable`?
       return null
@@ -111,6 +118,7 @@ class ClickHouseBinaryReader(
       case StringType =>
         val strValue = value match {
           case uuid: java.util.UUID => uuid.toString
+          case inet: java.net.InetAddress if column.getDataType == ClickHouseDataType.IPv6 => IPv6Text.of(inet)
           case inet: java.net.InetAddress => inet.getHostAddress
           case s: String => s
           case enumValue: BinaryStreamReader.EnumValue => enumValue.toString
@@ -129,21 +137,24 @@ class ClickHouseBinaryReader(
         // Java client returns BinaryStreamReader.ArrayValue for arrays
         val arrayVal = value.asInstanceOf[BinaryStreamReader.ArrayValue]
         val arrayValue = arrayVal.getArrayOfObjects().toSeq.asInstanceOf[Seq[Object]]
+        val elementColumn = column.getNestedColumns.get(0)
         val convertedArray = Array.tabulate(arrayValue.length) { i =>
           decodeValue(
             arrayValue(i),
-            StructField("element", _dataType, _nullable)
+            StructField("element", _dataType, _nullable),
+            elementColumn
           )
         }
         new GenericArrayData(convertedArray)
       case MapType(_keyType, _valueType, _valueNullable) =>
         // Java client returns util.Map (LinkedHashMap or EmptyMap)
         val javaMap = value.asInstanceOf[util.Map[Object, Object]]
+        val (keyColumn, valueColumn) = (column.getNestedColumns.get(0), column.getNestedColumns.get(1))
         val convertedMap =
           javaMap.asScala.map { case (rawKey, rawValue) =>
-            val decodedKey = decodeValue(rawKey, StructField("key", _keyType, false))
+            val decodedKey = decodeValue(rawKey, StructField("key", _keyType, false), keyColumn)
             val decodedValue =
-              decodeValue(rawValue, StructField("value", _valueType, _valueNullable))
+              decodeValue(rawValue, StructField("value", _valueType, _valueNullable), valueColumn)
             (decodedKey, decodedValue)
           }
         ArrayBasedMapData(convertedMap)
@@ -159,8 +170,8 @@ class ClickHouseBinaryReader(
                   s"but got ${arr.length} values for struct ${struct.simpleString}"
               )
             }
-            struct.fields.zip(arr).map { case (field, rawValue) =>
-              decodeValue(rawValue, field)
+            struct.fields.zip(arr).zipWithIndex.map { case ((field, rawValue), idx) =>
+              decodeValue(rawValue, field, column.getNestedColumns.get(idx))
             }
           case list: util.List[_] =>
             if (list.size() != struct.fields.length) {
@@ -170,7 +181,7 @@ class ClickHouseBinaryReader(
               )
             }
             struct.fields.zipWithIndex.map { case (field, idx) =>
-              decodeValue(list.get(idx).asInstanceOf[Object], field)
+              decodeValue(list.get(idx).asInstanceOf[Object], field, column.getNestedColumns.get(idx))
             }
           case _ =>
             throw CHClientException(s"Unexpected tuple type: ${value.getClass}, expected Array or List")
