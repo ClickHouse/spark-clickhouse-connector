@@ -151,13 +151,12 @@ class SchemaUtilsSuite extends AnyFunSuite {
       "Decimal128(5)",
       DecimalType(38, 5),
       nullable = false
+    ),
+    TestBean(
+      "Decimal(38, 2)",
+      DecimalType(38, 2),
+      nullable = false
     )
-  )
-
-  assertNegative(
-    "Decimal", // overflow
-    "Decimal(String"
-    // "Decimal32(5"
   )
 
   assertPositive(
@@ -194,6 +193,9 @@ class SchemaUtilsSuite extends AnyFunSuite {
     "AggregateFunction(sum, Int32)",
     "SimpleAggregateFunction(sum, Int64)",
     "Decimal256(5)",
+    "Decimal(39, 2)",
+    "Decimal", // the Java client reports precision 76 for both of these
+    "Decimal(String",
     "Array(AggregateFunction(sum, Int32))",
     "Map(String, AggregateFunction(sum, Int32))",
     "Tuple(Int32, AggregateFunction(sum, Int32))"

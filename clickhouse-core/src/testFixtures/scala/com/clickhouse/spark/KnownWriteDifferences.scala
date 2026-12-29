@@ -30,7 +30,7 @@ import com.clickhouse.data.ClickHouseVersion
  * Bool, Int*, UInt*, Float64                     works                            works
  *   negative UInt (out of range)                 fails                            works, UInt64 fails
  * Decimal                                        works                            works
- *   more than 38 digits                          table fails (#638)               table fails (#638)
+ *   more than 38 digits                          not supported                    not supported
  * Float32                                        one bit off (1)                  works
  * String, UUID, IPv4, IPv6, Enum8, Enum16        works                            works
  * LowCardinality(String)                         works                            works
@@ -81,8 +81,7 @@ import com.clickhouse.data.ClickHouseVersion
  * ClickHouse reads it in the column's (#669). Near the end of its range, a DateTime('<zone>') wraps around, and a
  * DateTime64(9) fails.
  *
- * Writing a column of a type that is not supported, other than a Decimal of more than 38 digits, fails with its name
- * and type, the rest of its table works.
+ * Writing a column of a type that is not supported fails with its name and type, the rest of its table works.
  *
  * Out of range is a value outside the range of the ClickHouse type, which ClickHouse's own INSERT clamps or wraps
  * around. The date and time columns are also written through the `clickhouse` data source with the time zone
@@ -146,7 +145,6 @@ object KnownWriteDifferences {
     json("an unnamed Tuple fails: it is written as an object", "(nested|variant)_types(_fixed_string_as_string|_in_kolkata)?\\.tuple_.*"),
     every("a NULL Variant fails", "variant_types.nullable_.*"),
     every("bytes that are not UTF-8 can't be a Spark String: they become U+FFFD, which makes the text too long", ".*_fixed_string_as_string\\..*not_utf8"),
-    every("a Decimal of more than 38 digits makes the whole table unwritable (#638)", "unsupported_decimal_76_10.*"),
 
     json("a Map key of Bool fails", "nested_types.map_key_bool", before = "27.1"),
     json("a Map key of Date or DateTime fails, or is wrong", "nested_types(_in_kolkata)?\\.map_key_(date|datetime).*"),

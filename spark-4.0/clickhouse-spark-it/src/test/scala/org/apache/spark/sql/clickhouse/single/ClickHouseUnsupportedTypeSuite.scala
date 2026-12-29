@@ -117,6 +117,40 @@ abstract class ClickHouseUnsupportedTypeSuite extends SparkClickHouseSingleTest 
       }
   }
 
+  test("a Decimal wider than 38 digits is an unsupported column, not a table-level failure") {
+    val db = if (useSuiteLevelDatabase) testDatabaseName else "issue_638_db"
+    val tbl = "issue_638_tbl"
+    try {
+      if (!useSuiteLevelDatabase) {
+        runClickHouseSQL(s"CREATE DATABASE IF NOT EXISTS `$db`")
+      }
+      runClickHouseSQL(
+        s"""CREATE TABLE `$db`.`$tbl` (
+           |  customer_id Int32,
+           |  amount      Decimal(76, 20)
+           |) ENGINE = MergeTree()
+           |ORDER BY customer_id
+           |""".stripMargin
+      )
+      runClickHouseSQL(s"INSERT INTO `$db`.`$tbl` VALUES (1, 7), (2, 8)")
+
+      checkAnswer(
+        spark.sql(s"SELECT customer_id FROM `$db`.`$tbl` ORDER BY customer_id"),
+        Row(1) :: Row(2) :: Nil
+      )
+      val e = intercept[CHClientException] {
+        spark.sql(s"SELECT amount FROM `$db`.`$tbl`").collect()
+      }
+      assert(e.getMessage.contains("`amount` Decimal(76, 20)"))
+    } finally
+      if (useSuiteLevelDatabase) {
+        dropTableWithRetry(db, tbl)
+      } else {
+        runClickHouseSQL(s"DROP TABLE IF EXISTS `$db`.`$tbl`")
+        runClickHouseSQL(s"DROP DATABASE IF EXISTS `$db`")
+      }
+  }
+
   test("SELECT * fails when the table contains unsupported column types") {
     withUnsupportedTypeTable { (db, tbl) =>
       val e = intercept[CHClientException] {

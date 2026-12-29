@@ -27,7 +27,7 @@ package com.clickhouse.spark
  *   NaN and infinity                             0, or NULL in a Nullable  works
  * Decimal                                        works                     works
  *   16 to 38 digits                              rounded, or fails         works
- *   more than 38 digits                          whole table fails (#638)  whole table fails (#638)
+ *   more than 38 digits                          not supported             not supported
  * Date, Date32, DateTime, DateTime64             works                     works
  *   type with a time zone                        shifted (#615)            works
  * String, LowCardinality(String), UUID, IPv4     works                     works
@@ -82,7 +82,6 @@ object KnownReadDifferences {
 
     both("intervals have a Spark type, but no reader reads them", "(?!unsupported_).*interval.*"),
     both("a NULL Variant fails", "variant_types.nullable_.*"),
-    both("a Decimal of more than 38 digits makes the whole table unreadable (#638)", "unsupported_decimal_76_10.*"),
 
     json("NaN and infinity become 0, or NULL in a Nullable", ".*_nan_inf"),
     json("a Decimal is rounded to about 16 digits, or fails", ".*decimal(64|128)"),
