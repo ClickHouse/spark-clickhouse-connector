@@ -56,7 +56,8 @@ class ClickHouseArrowReader(
 
   private var batch: ColumnarBatch = _
 
-  private var closed = false
+  // volatile: close sets it before it waits for the thread in next(), which then loads no further batch
+  @volatile private var closed = false
 
   // synchronized with close: Spark can close the reader while the thread of a TRANSFORM or Python UDF is in next()
   override def next(): Boolean = synchronized {
@@ -93,12 +94,13 @@ class ClickHouseArrowReader(
   }
 
   // the query first, which ends a next() in another thread; the vectors go back to the allocator before it is closed
-  override def close(): Unit =
+  override def close(): Unit = {
+    closed = true
     try query.close()
     finally
       synchronized {
-        closed = true
         try stream.foreach(_.close())
         finally allocator.close()
       }
+  }
 }

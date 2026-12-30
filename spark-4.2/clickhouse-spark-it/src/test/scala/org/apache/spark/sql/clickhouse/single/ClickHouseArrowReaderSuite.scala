@@ -24,6 +24,7 @@ import org.apache.spark.sql.util.ArrowUtils
 import org.scalatest.tags.Cloud
 
 import java.math.{BigDecimal => JBigDecimal}
+import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.{Await, Future}
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration._
@@ -600,6 +601,24 @@ abstract class ClickHouseArrowReaderSuite extends ClickHouseReaderTestBase {
       assert(Await.ready(reading, 30.seconds).value.exists(_.isFailure), "a closed reader looked read to its end")
     }
     assert(ArrowUtils.rootAllocator.getAllocatedMemory === allocated)
+  }
+
+  // such a close can miss the query, which then goes on sending batches
+  test("a reader closed while another thread opens its query stops loading batches") {
+    val df = spark.sql("SELECT number FROM clickhouse.system.numbers")
+    val scan = batchScan(df).scan.asInstanceOf[ClickHouseBatchScan]
+    (1 to 10).foreach { i =>
+      val reader = scan.createColumnarReader(scan.planInputPartitions.head)
+      val batches = new AtomicInteger
+      val reading = Future(while (reader.next()) batches.incrementAndGet())
+      Thread.sleep(i % 2)
+      val before = batches.get
+      reader.close()
+      val during = batches.get - before
+      assert(Await.ready(reading, 30.seconds).value.exists(_.isFailure), "a closed reader looked read to its end")
+      // one, for the next() that close waits for, and room for a slow machine; without the check it can be thousands
+      assert(during < 100, "batches loaded while the reader was being closed")
+    }
   }
 
   // Spark feeds the script from a thread of its own, which is still loading a batch when the LIMIT ends the task
