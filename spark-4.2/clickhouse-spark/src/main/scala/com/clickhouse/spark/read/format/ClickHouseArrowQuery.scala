@@ -20,7 +20,7 @@ import org.apache.spark.sql.types._
 /** What the query of an arrow read asks of ClickHouse, so that [[ClickHouseArrowReader]] can read its result. */
 object ClickHouseArrowQuery {
 
-  // Plain, uncompressed vectors: the reader decodes no dictionaries and Spark bundles no Arrow codec before 4.1.
+  // Uncompressed, as client-v2 already compresses the response; plain vectors, as the reader decodes no dictionaries.
   val settings: Map[String, String] = Map(
     "output_format_arrow_compression_method" -> "none",
     "output_format_arrow_low_cardinality_as_dictionary" -> "0",
