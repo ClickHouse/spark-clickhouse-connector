@@ -215,6 +215,9 @@ class ClickHouseBatchScan(
 
   // the one place a split becomes tasks: each names its table, its filter and the nodes to read from
   @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {
+    // Checked before the split is planned, as that queries ClickHouse, and not when the scan is built: DESCRIBE
+    // TABLE EXTENDED on Spark 4 builds an unpruned scan only to look for statistics, and must not fail.
+    validateReadSchema()
     logSplit(taskSplit)
     val tasks = taskSplit match {
       case OneTask(_, table, nodes) => Seq(ClickHouseInputPartition(table, None, nodes))
@@ -239,12 +242,7 @@ class ClickHouseBatchScan(
       case SplitLog.Warn(message, None) => log.warn(message)
     }
 
-  // Checked when the scan is about to be read, not when it is built: DESCRIBE TABLE EXTENDED on Spark 4
-  // builds an unpruned scan only to look for statistics, and must not fail on the placeholder columns.
-  override def toBatch: Batch = {
-    validateReadSchema()
-    this
-  }
+  override def toBatch: Batch = this
 
   /** The pruned read schema must not contain placeholder [[ClickHouseUnsupportedType]] columns. */
   private def validateReadSchema(): Unit = {

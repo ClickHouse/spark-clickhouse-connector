@@ -46,7 +46,7 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   SPLIT_STRATEGY_BY_PRIMARY_KEY,
   SPLIT_STRATEGY_NONE
 }
-import org.apache.spark.sql.clickhouse.ReadOptions
+import org.apache.spark.sql.clickhouse.{ClickHouseUnsupportedType, ReadOptions}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types._
 import com.clickhouse.spark.read.split.primarykey.NotSplittable
@@ -100,6 +100,20 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
         reader.close()
         assert(server.queries === Seq("SELECT `c` FROM `db`.`dist`"), format)
       }
+    }
+  }
+
+  // Spark's optimizer asks for the partitioning before it calls toBatch, and answering plans the split
+  test("a read of an unsupported column fails before ClickHouse is queried for the split") {
+    ClickHouseServerStub.withFailingServer { server =>
+      val scan = batchScan(scanJob(SPLIT_STRATEGY_BY_PARTITION).copy(
+        node = server.node,
+        tableEngineSpec = MergeTreeEngineSpec(engine_clause = "MergeTree"),
+        readSchema = StructType(ClickHouseUnsupportedType.field("agg_state", "AggregateFunction(sum, Int32)") :: Nil)
+      ))
+      val error = intercept[CHClientException](scan.outputPartitioning())
+      assert(error.getMessage.contains("`agg_state` AggregateFunction(sum, Int32)"))
+      assert(server.queries.isEmpty)
     }
   }
 
