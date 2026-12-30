@@ -44,7 +44,7 @@ both in `-Dspark_binary_version=...` and in the module names (e.g. `:clickhouse-
 
 3. **Set Breakpoints** in connector code:
    - Write path: `com.clickhouse.spark.write.ClickHouseWriter`
-   - Read path: `com.clickhouse.spark.read.ClickHouseReader`
+   - Read path: `com.clickhouse.spark.read.ClickHouseRowReader`
    - Catalog operations: `com.clickhouse.spark.ClickHouseCatalog`
 
 4. **Run in Debug Mode** and step through the connector code

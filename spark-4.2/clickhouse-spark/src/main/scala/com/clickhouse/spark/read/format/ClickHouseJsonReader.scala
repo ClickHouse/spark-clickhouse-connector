@@ -16,7 +16,7 @@ package com.clickhouse.spark.read.format
 
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.format.{JSONCompactEachRowWithNamesAndTypesStreamOutput, StreamOutput}
-import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseReader, ScanJobDescription}
+import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseRowReader, ScanJobDescription}
 import com.fasterxml.jackson.databind.JsonNode
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow
@@ -35,7 +35,7 @@ import scala.math.BigDecimal.RoundingMode
 class ClickHouseJsonReader(
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
-) extends ClickHouseReader[Array[JsonNode]](scanJob, part) {
+) extends ClickHouseRowReader[Array[JsonNode]](scanJob, part) {
 
   override val format: String = "JSONCompactEachRowWithNamesAndTypes"
 

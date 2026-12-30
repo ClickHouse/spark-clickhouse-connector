@@ -16,6 +16,9 @@ package org.apache.spark.sql.clickhouse
 
 import com.fasterxml.jackson.databind.{DeserializationFeature, ObjectMapper}
 import com.fasterxml.jackson.module.scala.ClassTagExtensions
+import org.apache.spark.sql.types.{DataType, VariantType}
+import org.apache.spark.types.variant.VariantBuilder
+import org.apache.spark.unsafe.types.VariantVal
 
 object TestUtils {
 
@@ -27,4 +30,12 @@ object TestUtils {
   }
 
   def toJson(value: Any): String = om.writeValueAsString(value)
+
+  /** A JSON document as Spark holds it in a column of `dataType`: a Variant, or else its text. */
+  def jsonValue(document: String, dataType: DataType): Any = dataType match {
+    case VariantType =>
+      val variant = VariantBuilder.parseJson(document, false)
+      new VariantVal(variant.getValue, variant.getMetadata)
+    case _ => document
+  }
 }

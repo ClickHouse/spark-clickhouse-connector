@@ -31,7 +31,7 @@ import com.clickhouse.data.value.{
 }
 import com.clickhouse.data.{ClickHouseArraySequence, ClickHouseRecord, ClickHouseValue}
 import com.clickhouse.spark.exception.CHClientException
-import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseReader, ScanJobDescription}
+import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseRowReader, ScanJobDescription}
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.GenericInternalRow
@@ -48,16 +48,14 @@ import java.util
 
 object ClickHouseBinaryReader extends SQLConfHelper {
   private val jsonMapper = new ObjectMapper()
-  private val jsonFactory = new com.fasterxml.jackson.core.JsonFactory()
 
   private def buildVariantFromValue(value: Any): org.apache.spark.unsafe.types.VariantVal = {
     if (value == null) {
       return null
     }
-    val jsonString = jsonMapper.writeValueAsString(value)
-    val parser = jsonFactory.createParser(jsonString)
-    parser.nextToken()
-    val variant = VariantBuilder.parseJson(parser, false)
+    // Pass Spark the JSON text, not a Jackson parser: the runtime jars relocate Jackson, and Spark has no parseJson
+    // that takes the relocated JsonParser (#648).
+    val variant = VariantBuilder.parseJson(jsonMapper.writeValueAsString(value), false)
     new org.apache.spark.unsafe.types.VariantVal(variant.getValue, variant.getMetadata)
   }
 
@@ -71,7 +69,7 @@ import scala.collection.JavaConverters._
 class ClickHouseBinaryReader(
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
-) extends ClickHouseReader[GenericRecord](scanJob, part) {
+) extends ClickHouseRowReader[GenericRecord](scanJob, part) {
 
   override val format: String = "RowBinaryWithNamesAndTypes"
 

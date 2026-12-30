@@ -23,7 +23,7 @@ import org.apache.spark.unsafe.types.UTF8String
 import com.clickhouse.spark.Utils.{dateFmt, dateTimeFmt}
 import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.format.{JSONCompactEachRowWithNamesAndTypesStreamOutput, StreamOutput}
-import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseReader, ScanJobDescription}
+import com.clickhouse.spark.read.{ClickHouseInputPartition, ClickHouseRowReader, ScanJobDescription}
 
 import java.math.{MathContext, RoundingMode => RM}
 import java.time.{LocalDate, ZoneOffset, ZonedDateTime}
@@ -34,7 +34,7 @@ import scala.math.BigDecimal.RoundingMode
 class ClickHouseJsonReader(
   scanJob: ScanJobDescription,
   part: ClickHouseInputPartition
-) extends ClickHouseReader[Array[JsonNode]](scanJob, part) {
+) extends ClickHouseRowReader[Array[JsonNode]](scanJob, part) {
 
   override val format: String = "JSONCompactEachRowWithNamesAndTypes"
 
