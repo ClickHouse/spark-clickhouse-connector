@@ -18,6 +18,7 @@ import com.clickhouse.spark.read.ClickHouseBatchScan
 import com.clickhouse.spark.spec.ShardSpec
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
+  READ_FORMAT,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
   READ_SPLIT_STRATEGY
@@ -42,16 +43,18 @@ class ClickHouseClusterReadSuite extends SparkClickHouseClusterTest {
           cause.message.contains("Column '_shard_num' does not exist"))
       }
 
-      withSQLConf(READ_DISTRIBUTED_CONVERT_LOCAL.key -> "false") {
-        checkAnswer(
-          spark.sql(s"SELECT y, _shard_num FROM $db.$tbl_dist"),
-          Seq(
-            Row(2021, 2),
-            Row(2022, 3),
-            Row(2023, 4),
-            Row(2024, 1)
+      Seq("json", "binary", "arrow").foreach { format =>
+        withSQLConf(READ_DISTRIBUTED_CONVERT_LOCAL.key -> "false", READ_FORMAT.key -> format) {
+          checkAnswer(
+            spark.sql(s"SELECT y, _shard_num FROM $db.$tbl_dist"),
+            Seq(
+              Row(2021, 2),
+              Row(2022, 3),
+              Row(2023, 4),
+              Row(2024, 1)
+            )
           )
-        )
+        }
       }
     }
   }

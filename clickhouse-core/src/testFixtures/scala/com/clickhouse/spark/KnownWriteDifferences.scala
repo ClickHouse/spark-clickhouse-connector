@@ -44,8 +44,8 @@ import com.clickhouse.data.ClickHouseVersion
  *   Date32 out of range                          works                            fails before 26.8
  *   DateTime64 out of range                      fraction of a second lost        other value before 26.7
  *   DateTime after 2106 (out of range)           works                            clamped before 26.6 (2)
- *   DateTime64(3), DateTime64(6)                 fraction of a second lost        works
- *   DateTime64(9)                                fraction of a second lost        last 3 digits lost, as in Spark
+ *   DateTime64(1) to DateTime64(6)               fraction of a second lost        works
+ *   DateTime64(7) to DateTime64(9)               fraction of a second lost        microseconds only, as in Spark
  *   column and catalog time zones differ (3)     shifted                          works
  * IntervalYear, IntervalMonth                    fails                            fails before 26.11
  * IntervalDay to IntervalMinute                  fails                            0 or microseconds before 26.7
@@ -66,6 +66,7 @@ import com.clickhouse.data.ClickHouseVersion
  * Variant on Spark 4.x                           works                            written as JSON text: fails,
  *                                                                                 or a string keeps its quotes
  *   NULL                                         fails                            fails
+ *   NaN or infinity                              works                            fails
  *   text that looks like a number                a number                         a string with its quotes
  *   Bool, numbers and JSON                       works                            works before 26.5
  * Variant on Spark 3.x                           not supported                    not supported
@@ -153,7 +154,7 @@ object KnownWriteDifferences {
     json("FixedString fails: it is written as base64", "(plain|nullable|nested)_types\\..*fixed_string.*"),
     json("a DateTime whose zone is not the catalog's is shifted: it is written as wall-clock text in the catalog time zone (#669), and the highest value of DateTime('<zone>') overflows", "(plain|nullable|nested)_types.*(tokyo|new_york)"),
     json("a DateTime whose zone is not the catalog's is shifted, and a DateTime64(9) near its end fails: it is written as wall-clock text in the catalog time zone (#669)", "(plain|nullable|nested|out_of_range)_types_in_kolkata\\..*datetime.*"),
-    json("DateTime64 loses the fraction of a second", "(plain|nullable|nested|out_of_range)_types.*datetime64_[369]"),
+    json("DateTime64 loses the fraction of a second", "(plain|nullable|nested|out_of_range)_types.*datetime64_[1-9]"),
     json("Float32 is one bit off", "(plain|nullable|nested|variant)_types.(.*_)?float32", before = "26.7"),
     json("Float32 is one bit off with precise_float_parsing=0", "(plain|nullable|nested|variant)_types.(.*_)?float32", setting = "precise_float_parsing=0"),
     json("intervals fail, and a Map key of IntervalYear is in months, of IntervalDay to IntervalSecond in microseconds", "(?!nested_types.map_key_interval_month|unsupported_).*interval.*"),
@@ -173,9 +174,10 @@ object KnownWriteDifferences {
     arrow("Nullable(Tuple) fails: a NULL Tuple has NULL fields that are not Nullable", "nullable_tuple_types.*", since = "26.7", before = "26.8"),
     arrow("a Variant is written as JSON text: a string keeps its quotes, and an array is a String", "variant_types.(variant_(string|low_cardinality|scalars|numbers|arrays|nested_arrays)|(array|map_value|tuple)_variant_scalars)"),
     arrow("a Variant is written as JSON text: Date, DateTime, FixedString, UUID, IP, Enum, Map and Tuple fail, and Float32 fails or is one bit off", "variant_types.variant_(date|datetime|fixed_string|uuid|ipv|enum|maps|tuples|float32).*"),
+    arrow("a Variant is written as JSON text: NaN and infinity fail", "variant_types.variant_float64_nan_inf", before = "26.5"),
     arrow("a Variant is written as JSON text: Bool, Decimal, Float64, Int, UInt and JSON fail", "variant_types.variant_(bool|decimal|float64|u?int|json).*", since = "26.5"),
 
-    every("Spark holds microseconds, so a DateTime64(9) loses its last three digits", "(plain|nullable|nested)_types.*datetime64_9"),
+    every("Spark holds microseconds, so a DateTime64(7), (8) or (9) loses the digits after them", "(plain|nullable|nested)_types.*datetime64_[789]"),
     every("a JSON path of Int128, Int256, UInt128 or UInt256 fails for 38 digits: it is written as a number", "json_types.path_(nullable_|array_)?u?int(128|256)", spark = "4.", before = "26.8"),
     every("a JSON path of Decimal64 or Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal(64|128)", spark = "4."),
     every("a JSON path of Decimal128 is rounded to 16 digits: it is written as a number", "json_types.path_(nullable_|array_)?decimal128_15_digits", spark = "4.", before = "26.5")

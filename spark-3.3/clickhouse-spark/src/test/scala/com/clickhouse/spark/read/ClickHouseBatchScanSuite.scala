@@ -15,9 +15,11 @@
 package com.clickhouse.spark.read
 
 import com.clickhouse.spark.Log4j2CaptureHelper
+import com.clickhouse.spark.base.ClickHouseServerStub
+import com.clickhouse.spark.read.format.ClickHouseJsonReader
 import com.clickhouse.spark.telemetry.UserAnalyticsFactory
 import com.clickhouse.spark.ClickHouseTable
-import com.clickhouse.spark.exception.CHClientException
+import com.clickhouse.spark.exception.{CHClientException, CHServerException}
 import com.clickhouse.spark.expr.PushedFilter
 import com.clickhouse.spark.read.split.TaskSplit
 import com.clickhouse.spark.read.split.TaskSplit.{OneTask, OneTaskReason}
@@ -35,6 +37,7 @@ import com.clickhouse.spark.spec.{
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_DISTRIBUTED_CONVERT_LOCAL,
   READ_DISTRIBUTED_USE_CLUSTER_NODES,
+  READ_FORMAT,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_BY_TARGET_ROWS,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
   READ_SPLIT_STRATEGY,
@@ -43,6 +46,8 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   SPLIT_STRATEGY_NONE
 }
 import org.apache.spark.sql.clickhouse.ReadOptions
+import org.apache.spark.sql.internal.SQLConf
+import org.apache.spark.sql.types._
 import com.clickhouse.spark.read.split.primarykey.NotSplittable
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -60,6 +65,41 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
     assert(warnings === Seq(
       "Reading db.dist as one task, which may impact read performance: " + DistributedIndex.message
     ))
+  }
+
+  // Spark runs a DataFrame's plan again as it is, also after spark.clickhouse.read.format changed
+  test("a scan reads in the format it was built with") {
+    val rows = under("json")(batchScan(scanJob()))
+    val batches = under("arrow")(batchScan(scanJob()))
+    under("arrow") {
+      val partition = rows.inputPartitions.head
+      assert(!rows.supportColumnarReads(partition))
+      val reader = rows.createReader(partition)
+      try assert(reader.isInstanceOf[ClickHouseJsonReader])
+      finally reader.close()
+    }
+    under("json")(assert(batches.supportColumnarReads(batches.inputPartitions.head)))
+  }
+
+  // Spark asks a task for its metrics when it ends, also after its read failed
+  test("a query that fails is sent once, in every read format") {
+    Seq("json", "binary", "arrow").foreach { format =>
+      ClickHouseServerStub.withFailingServer { server =>
+        val scan = under(format) {
+          val job = scanJob(SPLIT_STRATEGY_NONE)
+            .copy(node = server.node, readSchema = new StructType().add("c", IntegerType))
+          batchScan(job)
+        }
+        val partition = scan.inputPartitions.head
+        val reader =
+          if (scan.supportColumnarReads(partition)) scan.createColumnarReader(partition)
+          else scan.createReader(partition)
+        intercept[CHServerException](reader.next())
+        assert(reader.currentMetricsValues.isEmpty, format)
+        reader.close()
+        assert(server.queries === Seq("SELECT `c` FROM `db`.`dist`"), format)
+      }
+    }
   }
 
   test("a Distributed table with more shards than tasks is read in one task per shard, not warned about") {
@@ -250,6 +290,12 @@ class ClickHouseBatchScanSuite extends AnyFunSuite with Log4j2CaptureHelper {
   )
 
   private val catalogNode = NodeSpec("127.0.0.1")
+
+  private def under[T](format: String)(run: => T): T = {
+    val conf = new SQLConf
+    conf.setConfString(READ_FORMAT.key, format)
+    SQLConf.withExistingConf(conf)(run)
+  }
 
   private def batchScan(job: ScanJobDescription): ClickHouseBatchScan =
     new ClickHouseBatchScan(job, UserAnalyticsFactory.createCapture(), tableColumns = Map.empty, defaultParallelism = 2)
