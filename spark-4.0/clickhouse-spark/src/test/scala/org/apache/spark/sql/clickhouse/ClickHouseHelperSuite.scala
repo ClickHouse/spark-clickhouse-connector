@@ -18,7 +18,7 @@ import com.clickhouse.spark.{ClickHouseCatalog, ClickHouseHelper, Utils}
 import com.clickhouse.spark.Constants._
 import com.clickhouse.spark.base.ClickHouseServerStub
 import com.clickhouse.spark.client.NodeClient
-import com.clickhouse.spark.exception.{CHException, CHServerException}
+import com.clickhouse.spark.exception.{CHClientException, CHException, CHServerException}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.CLIENT_QUERY_TIMEOUT
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
@@ -126,18 +126,45 @@ class ClickHouseHelperSuite extends AnyFunSuite with ClickHouseHelper {
     }
   }
 
+  test("a DELETE keeps the user's mutations_sync") {
+    ClickHouseServerStub.withServer(fails = _ => false) { server =>
+      val node = server.node.copy(options =
+        Map("compress" -> "false", "clickhouse_setting_mutations_sync" -> "0").asJava
+      )
+      Utils.tryWithResource(NodeClient(node))(delete("db", "tbl", "a = 1")(_))
+      assert(server.params.map(_.filter(_.startsWith("mutations_sync"))) === Seq(Seq("mutations_sync=0")))
+    }
+  }
+
+  private def catalogOf(server: ClickHouseServerStub): ClickHouseCatalog = {
+    val catalog = new ClickHouseCatalog
+    catalog.initialize(
+      "clickhouse",
+      new CaseInsensitiveStringMap(Map(
+        CATALOG_PROP_HOST -> server.node.host,
+        CATALOG_PROP_HTTP_PORT -> server.node.port.toString,
+        CATALOG_PROP_TZ -> "client"
+      ).asJava)
+    )
+    catalog
+  }
+
   test("a CREATE DATABASE that fails in ClickHouse throws") {
     ClickHouseServerStub.withServer(fails = _.startsWith("CREATE DATABASE")) { server =>
-      val catalog = new ClickHouseCatalog
-      catalog.initialize(
-        "clickhouse",
-        new CaseInsensitiveStringMap(Map(
-          CATALOG_PROP_HOST -> server.node.host,
-          CATALOG_PROP_HTTP_PORT -> server.node.port.toString,
-          CATALOG_PROP_TZ -> "client"
-        ).asJava)
-      )
-      intercept[CHException](catalog.createNamespace(Array("db"), Collections.emptyMap()))
+      intercept[CHException](catalogOf(server).createNamespace(Array("db"), Collections.emptyMap()))
+    }
+  }
+
+  test("a changed query timeout applies to a catalog in use") {
+    val slowToList = (query: String) => { if (query.startsWith("SHOW TABLES")) Thread.sleep(1000); false }
+    ClickHouseServerStub.withServer(slowToList) { server =>
+      val catalog = catalogOf(server)
+      assert(catalog.listTables(Array("db")).isEmpty)
+      val original = clientQueryTimeoutMs
+      try {
+        conf.setConfString(CLIENT_QUERY_TIMEOUT.key, "200ms")
+        intercept[CHClientException](catalog.listTables(Array("db")))
+      } finally conf.setConfString(CLIENT_QUERY_TIMEOUT.key, s"${original}ms")
     }
   }
 }

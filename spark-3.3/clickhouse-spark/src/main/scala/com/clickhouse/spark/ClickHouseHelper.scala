@@ -353,7 +353,7 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     nodeClient: NodeClient
   ): Boolean = {
     nodeClient.syncQueryAndCheckOutputJSONEachRow(
-      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER $c").getOrElse("")} DROP PARTITION $partitionExpr"
+      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER `$c`").getOrElse("")} DROP PARTITION $partitionExpr"
     )
     true
   }
@@ -365,16 +365,18 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     cluster: Option[String] = None
   )(implicit
     nodeClient: NodeClient
-  ): Unit =
+  ): Unit = {
+    val mutationsSync = ClientConfigProperties.serverSetting("mutations_sync")
     nodeClient.syncQueryAndCheckOutputJSONEachRow(
-      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER $c").getOrElse("")} DELETE WHERE $deleteExpr",
+      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER `$c`").getOrElse("")} DELETE WHERE $deleteExpr",
       // https://clickhouse.com/docs/en/sql-reference/statements/alter/#synchronicity-of-alter-queries
       // ClickHouse sends nothing until the mutation has finished on every replica, so there is no timeout
       Map(
-        ClientConfigProperties.serverSetting("mutations_sync") -> "2",
+        mutationsSync -> nodeClient.nodeSpec.options.getOrDefault(mutationsSync, "2"),
         ClientConfigProperties.SOCKET_OPERATION_TIMEOUT.getKey -> "0"
       )
     )
+  }
 
   def truncateTable(
     database: String,
@@ -384,7 +386,7 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     nodeClient: NodeClient
   ): Boolean = {
     nodeClient.syncQueryAndCheckOutputJSONEachRow(
-      s"TRUNCATE TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER $c").getOrElse("")}"
+      s"TRUNCATE TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER `$c`").getOrElse("")}"
     )
     true
   }

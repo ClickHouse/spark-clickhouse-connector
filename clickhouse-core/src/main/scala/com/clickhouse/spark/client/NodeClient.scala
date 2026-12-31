@@ -41,11 +41,11 @@ import scala.util.{Failure, Success, Try}
 object NodeClient {
   val DEFAULT_QUERY_TIMEOUT_MS: Long = 60000L
 
-  def apply(node: NodeSpec, queryTimeoutMs: Long = DEFAULT_QUERY_TIMEOUT_MS): NodeClient =
+  def apply(node: NodeSpec, queryTimeoutMs: => Long = DEFAULT_QUERY_TIMEOUT_MS): NodeClient =
     new NodeClient(node, queryTimeoutMs)
 }
 
-class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAULT_QUERY_TIMEOUT_MS)
+class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: => Long = NodeClient.DEFAULT_QUERY_TIMEOUT_MS)
     extends AutoCloseable with Logging {
 
   private lazy val userAgent: String = {

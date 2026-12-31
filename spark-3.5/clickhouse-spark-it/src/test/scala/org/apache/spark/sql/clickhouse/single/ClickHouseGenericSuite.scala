@@ -21,6 +21,7 @@ import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.analysis.NamespaceAlreadyExistsException
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
+  CLIENT_QUERY_TIMEOUT,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
   READ_SPLIT_STRATEGY,
   SPLIT_STRATEGY_BY_PRIMARY_KEY
@@ -28,9 +29,13 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
 import org.apache.spark.sql.connector.catalog.SupportsNamespaces
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.types._
+import org.scalatest.concurrent.Eventually._
 import org.scalatest.tags.Cloud
 
 import java.util.Collections
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration._
 
 @Cloud
 class ClickHouseCloudGenericSuite extends ClickHouseGenericSuite with ClickHouseCloudMixIn
@@ -97,6 +102,28 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
       Seq(s"DROP TABLE $db.tbl", s"DROP DATABASE $db CASCADE").foreach { drop =>
         assert(intercept[CHServerException](spark.sql(drop)).getMessage.contains("HAVE_DEPENDENT_OBJECTS"))
       }
+    }
+  }
+
+  test("the query timeout does not limit DROP TABLE") {
+    assume(!isCloud, "only a DROP TABLE in an Atomic database waits for the queries that read the table")
+    val schema = StructType(StructField("id", LongType, nullable = false) :: Nil)
+    withTable("db_slow_drop", "tbl_slow_drop", schema) { (actualDb: String, actualTbl: String) =>
+      spark.range(6).toDF("id").writeTo(s"$actualDb.$actualTbl").append
+      val reader = Future(runClickHouseSQL(
+        s"""SELECT sleepEachRow(1) FROM $actualDb.$actualTbl
+           |SETTINGS function_sleep_max_microseconds_per_block = 6000000
+           |""".stripMargin
+      ))
+      eventually(timeout(5.seconds), interval(50.millis)) {
+        val running = s"SELECT 1 FROM system.processes WHERE query LIKE 'SELECT sleepEachRow%$actualTbl%'"
+        assert(runClickHouseSQL(running).count() === 1)
+      }
+      withSQLConf(CLIENT_QUERY_TIMEOUT.key -> "1s") {
+        spark.sql(s"DROP TABLE $actualDb.$actualTbl")
+      }
+      Await.result(reader, 30.seconds)
+      assert(!spark.catalog.tableExists(s"$actualDb.$actualTbl"))
     }
   }
 
