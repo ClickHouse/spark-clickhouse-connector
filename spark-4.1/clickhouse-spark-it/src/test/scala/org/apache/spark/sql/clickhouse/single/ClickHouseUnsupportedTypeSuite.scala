@@ -261,6 +261,14 @@ abstract class ClickHouseUnsupportedTypeSuite extends SparkClickHouseSingleTest 
     }
   }
 
+  test("DESCRIBE TABLE EXTENDED works for a table containing unsupported column types") {
+    withUnsupportedTypeTable { (db, tbl) =>
+      // Spark 4 builds a scan of the full schema to look for table statistics; it reads no data
+      val rows = spark.sql(s"DESCRIBE TABLE EXTENDED `$db`.`$tbl`").collect()
+      assert(rows.exists(_.getString(0) == "agg_state"))
+    }
+  }
+
   test("unsupported columns are exposed as a table property") {
     withUnsupportedTypeTable { (db, tbl) =>
       val props = spark.sql(s"SHOW TBLPROPERTIES `$db`.`$tbl`")
