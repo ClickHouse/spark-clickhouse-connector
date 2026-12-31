@@ -309,7 +309,8 @@ class ClickHouseCatalog extends TableCatalog
         val syncClause = if (isAtomic) "SYNC" else ""
         // limitation: only support Distribute table, can not handle cases such as drop local table on cluster nodes
         val clusterClause = cluster.map(c => s"ON CLUSTER ${c.name}").getOrElse("")
-        nodeClient.syncQueryOutputJSONEachRow(s"DROP TABLE `$db`.`$tbl` $clusterClause $syncClause").isRight
+        nodeClient.syncQueryAndCheckOutputJSONEachRow(s"DROP TABLE `$db`.`$tbl` $clusterClause $syncClause")
+        true
     }
   }
 
@@ -371,7 +372,8 @@ class ClickHouseCatalog extends TableCatalog
       if (!cascade && listNamespaces(namespace).nonEmpty) {
         throw new NonEmptyNamespaceException(namespace)
       }
-      nodeClient.syncQueryOutputJSONEachRow(s"DROP DATABASE ${quoted(database)}").isRight
+      nodeClient.syncQueryAndCheckOutputJSONEachRow(s"DROP DATABASE ${quoted(database)}")
+      true
     case _ => false
   }
 

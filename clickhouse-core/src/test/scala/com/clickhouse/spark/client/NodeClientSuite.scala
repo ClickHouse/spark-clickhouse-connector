@@ -173,6 +173,24 @@ class NodeClientSuite extends AnyFunSuite with LogCaptureHelper {
     }
   }
 
+  test("a socket_timeout in the query settings wins over the query timeout but not over the option") {
+    val unlimited = Map("socket_timeout" -> "0")
+    withStubServer(queryTimeoutMs = 200) { exchange =>
+      Thread.sleep(1000)
+      sendRows(exchange)
+    } { client =>
+      assert(client.syncQueryAndCheckOutputJSONEachRow("SELECT 1", unlimited).records.size === 1)
+    }
+
+    val release = new CountDownLatch(1)
+    withStubServer(queryTimeoutMs = 60000, options = Map("socket_timeout" -> "200")) { _ =>
+      release.await(10, TimeUnit.SECONDS)
+    } { client =>
+      try assertTimesOut(client.syncQueryAndCheckOutputJSONEachRow("SELECT 1", unlimited))
+      finally release.countDown()
+    }
+  }
+
   test("a server error keeps its code") {
     withStubServer(queryTimeoutMs = 10000) { exchange =>
       val body = "Code: 60. DB::Exception: Unknown table".getBytes("UTF-8")

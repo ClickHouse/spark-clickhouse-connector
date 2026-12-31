@@ -106,11 +106,23 @@ class ClickHouseHelperSuite extends AnyFunSuite with ClickHouseHelper {
       conf.setConfString(CLIENT_QUERY_TIMEOUT.key, s"${original}ms")
   }
 
-  test("a DELETE that fails in ClickHouse throws") {
+  test("a DELETE, TRUNCATE or DROP PARTITION that fails in ClickHouse throws") {
     ClickHouseServerStub.withFailingServer { server =>
       Utils.tryWithResource(NodeClient(server.node)) { implicit nodeClient =>
         intercept[CHServerException](delete("db", "tbl", "a = 1"))
+        intercept[CHServerException](truncateTable("db", "tbl"))
+        intercept[CHServerException](dropPartition("db", "tbl", "(1)"))
       }
+    }
+  }
+
+  test("a DELETE waits for the mutation, and the query timeout does not limit it") {
+    val slowly = (_: String) => { Thread.sleep(1000); false }
+    ClickHouseServerStub.withServer(slowly) { server =>
+      Utils.tryWithResource(NodeClient(server.node, queryTimeoutMs = 200)) { implicit nodeClient =>
+        delete("db", "tbl", "a = 1")
+      }
+      assert(server.params.map(_.contains("mutations_sync=2")) === Seq(true))
     }
   }
 

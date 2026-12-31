@@ -15,6 +15,7 @@
 package org.apache.spark.sql.clickhouse.single
 
 import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
+import com.clickhouse.spark.exception.CHServerException
 import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseInputPartition, ClickHouseRowReader}
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
@@ -78,6 +79,24 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
       spark.sql(s"CREATE DATABASE $db")
       val catalog = spark.sessionState.catalogManager.catalog("clickhouse").asInstanceOf[SupportsNamespaces]
       intercept[NamespaceAlreadyExistsException](catalog.createNamespace(Array(db), Collections.emptyMap()))
+    }
+  }
+
+  test("dropping a table or a database that ClickHouse refuses to drop fails") {
+    val db = if (useSuiteLevelDatabase) s"${testDatabaseName}_refuse" else "db_refuse"
+    val dictDb = s"${db}_dict"
+    withDatabase(dictDb, db) {
+      spark.sql(s"CREATE DATABASE $db")
+      spark.sql(s"CREATE DATABASE $dictDb")
+      runClickHouseSQL(s"CREATE TABLE $db.tbl (id UInt64) ENGINE = MergeTree ORDER BY id")
+      runClickHouseSQL(
+        s"""CREATE DICTIONARY $dictDb.dict (id UInt64) PRIMARY KEY id
+           |SOURCE(CLICKHOUSE(DB '$db' TABLE 'tbl')) LAYOUT(FLAT()) LIFETIME(0)
+           |""".stripMargin
+      )
+      Seq(s"DROP TABLE $db.tbl", s"DROP DATABASE $db CASCADE").foreach { drop =>
+        assert(intercept[CHServerException](spark.sql(drop)).getMessage.contains("HAVE_DEPENDENT_OBJECTS"))
+      }
     }
   }
 

@@ -28,6 +28,7 @@ import scala.io.Source
 class ClickHouseServerStub private (server: HttpServer) {
 
   private val received = new ConcurrentLinkedQueue[String]
+  private val receivedParams = new ConcurrentLinkedQueue[String]
 
   // uncompressed, so the error can be plain text
   val node: NodeSpec = NodeSpec(
@@ -38,6 +39,9 @@ class ClickHouseServerStub private (server: HttpServer) {
 
   /** Every query received so far, with whitespace collapsed. */
   def queries: Seq[String] = received.asScala.toList
+
+  /** The URL parameters of every query received so far, which carry the server settings. */
+  def params: Seq[Seq[String]] = receivedParams.asScala.toList.map(_.split("&").toSeq)
 }
 
 object ClickHouseServerStub {
@@ -53,6 +57,7 @@ object ClickHouseServerStub {
         override def handle(exchange: HttpExchange): Unit = {
           val query = Source.fromInputStream(exchange.getRequestBody, "UTF-8").mkString.replaceAll("\\s+", " ").trim
           stub.received.add(query)
+          stub.receivedParams.add(exchange.getRequestURI.getQuery)
           if (fails(query)) {
             val error = "Code: 395. DB::Exception: boom".getBytes(UTF_8)
             exchange.sendResponseHeaders(500, error.length)

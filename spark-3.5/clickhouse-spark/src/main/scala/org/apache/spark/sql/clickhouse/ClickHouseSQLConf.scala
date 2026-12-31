@@ -313,10 +313,10 @@ object ClickHouseSQLConf {
   val CLIENT_QUERY_TIMEOUT: ConfigEntry[Long] =
     buildConf("spark.clickhouse.client.queryTimeout")
       .doc("The maximum time to wait for ClickHouse to send data on metadata and DDL queries, such as schema " +
-        "lookups, read planning, CREATE TABLE and TRUNCATE. Reads and writes of table data are not limited. The " +
-        "catalog option `option.socket_timeout` (in milliseconds) limits every request and wins over this config. " +
-        "The timeout does not stop the query on the server. To limit how long queries run there, set " +
-        "`max_execution_time` (in seconds) through the catalog option " +
+        "lookups, read planning, CREATE TABLE and TRUNCATE. DELETE FROM and reads and writes of table data are " +
+        "not limited. The catalog option `option.socket_timeout` (in milliseconds) limits every request and wins " +
+        "over this config. The timeout does not stop the query on the server. To limit how long queries run there, " +
+        "set `max_execution_time` (in seconds) through the catalog option " +
         "`option.clickhouse_setting_max_execution_time`, or only for reads of table data through " +
         "`spark.clickhouse.read.settings`.")
       .version("0.10.1")

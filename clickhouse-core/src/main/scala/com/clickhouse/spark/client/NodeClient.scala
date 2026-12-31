@@ -199,10 +199,13 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     val clickHouseFormat = ClickHouseFormat.valueOf(outputFormat)
     querySettings.setFormat(clickHouseFormat)
     querySettings.setQueryId(queryId)
-    if (!nodeSpec.options.containsKey(ClientConfigProperties.SOCKET_OPERATION_TIMEOUT.getKey)) {
-      querySettings.setNetworkTimeout(queryTimeoutMs, ChronoUnit.MILLIS)
+    val socketTimeout = ClientConfigProperties.SOCKET_OPERATION_TIMEOUT.getKey
+    // The user's option.socket_timeout wins over one in settings, which wins over queryTimeoutMs
+    if (!nodeSpec.options.containsKey(socketTimeout)) {
+      val timeoutMs = settings.get(socketTimeout).fold(queryTimeoutMs)(_.toLong)
+      querySettings.setNetworkTimeout(timeoutMs, ChronoUnit.MILLIS)
     }
-    settings.foreach { case (k, v) => querySettings.setOption(k, v) }
+    (settings - socketTimeout).foreach { case (k, v) => querySettings.setOption(k, v) }
     Try(client.query(sql, querySettings).get()).flatMap { response =>
       val output = Try(deserializer(response.getInputStream))
       // Closing fails after a timeout too, which must not replace the timeout error
