@@ -180,20 +180,7 @@ class ClickHouseScanBuilder(
     this._readSchema = StructType(_readSchema.filter(field => requiredCols.contains(field.name)))
   }
 
-  /** The pruned read schema must not contain placeholder [[ClickHouseUnsupportedType]] columns. */
-  private def validateReadSchema(): Unit = {
-    val unsupportedColumns = ClickHouseUnsupportedType.unsupportedColumns(_readSchema)
-    if (unsupportedColumns.nonEmpty) {
-      throw CHClientException(
-        s"Can not read columns with unsupported ClickHouse types: " +
-          s"${ColumnUtils.renderColumns(unsupportedColumns)}. " +
-          "Select only the supported columns explicitly instead of referencing these columns (e.g. via SELECT *)."
-      )
-    }
-  }
-
-  override def build(): Scan = {
-    validateReadSchema()
+  override def build(): Scan =
     new ClickHouseBatchScan(
       scanJob.copy(
         readSchema = _readSchema,
@@ -206,7 +193,6 @@ class ClickHouseScanBuilder(
       tableColumns,
       defaultParallelism
     )
-  }
 }
 
 class ClickHouseBatchScan(
@@ -229,6 +215,9 @@ class ClickHouseBatchScan(
 
   // the one place a split becomes tasks: each names its table, its filter and the nodes to read from
   @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {
+    // Checked before the split is planned, as that queries ClickHouse, and not when the scan is built: DESCRIBE
+    // TABLE EXTENDED on Spark 4 builds an unpruned scan only to look for statistics, and must not fail.
+    validateReadSchema()
     logSplit(taskSplit)
     val tasks = taskSplit match {
       case OneTask(_, table, nodes) => Seq(ClickHouseInputPartition(table, None, nodes))
@@ -254,6 +243,18 @@ class ClickHouseBatchScan(
     }
 
   override def toBatch: Batch = this
+
+  /** The pruned read schema must not contain placeholder [[ClickHouseUnsupportedType]] columns. */
+  private def validateReadSchema(): Unit = {
+    val unsupportedColumns = ClickHouseUnsupportedType.unsupportedColumns(scanJob.readSchema)
+    if (unsupportedColumns.nonEmpty) {
+      throw CHClientException(
+        s"Can not read columns with unsupported ClickHouse types: " +
+          s"${ColumnUtils.renderColumns(unsupportedColumns)}. " +
+          "Select only the supported columns explicitly instead of referencing these columns (e.g. via SELECT *)."
+      )
+    }
+  }
 
   // may contains meta columns
   override def readSchema(): StructType = scanJob.readSchema
