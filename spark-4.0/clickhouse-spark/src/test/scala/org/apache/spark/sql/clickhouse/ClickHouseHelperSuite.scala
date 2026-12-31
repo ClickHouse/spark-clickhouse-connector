@@ -14,14 +14,17 @@
 
 package org.apache.spark.sql.clickhouse
 
-import com.clickhouse.spark.{ClickHouseHelper, Utils}
+import com.clickhouse.spark.{ClickHouseCatalog, ClickHouseHelper, Utils}
 import com.clickhouse.spark.Constants._
+import com.clickhouse.spark.base.ClickHouseServerStub
 import com.clickhouse.spark.client.NodeClient
+import com.clickhouse.spark.exception.{CHException, CHServerException}
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.CLIENT_QUERY_TIMEOUT
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.scalatest.funsuite.AnyFunSuite
 
+import java.util.Collections
 import scala.collection.JavaConverters._
 
 class ClickHouseHelperSuite extends AnyFunSuite with ClickHouseHelper {
@@ -101,5 +104,28 @@ class ClickHouseHelperSuite extends AnyFunSuite with ClickHouseHelper {
       assert(clientQueryTimeoutMs === 1234L)
     } finally
       conf.setConfString(CLIENT_QUERY_TIMEOUT.key, s"${original}ms")
+  }
+
+  test("a DELETE that fails in ClickHouse throws") {
+    ClickHouseServerStub.withFailingServer { server =>
+      Utils.tryWithResource(NodeClient(server.node)) { implicit nodeClient =>
+        intercept[CHServerException](delete("db", "tbl", "a = 1"))
+      }
+    }
+  }
+
+  test("a CREATE DATABASE that fails in ClickHouse throws") {
+    ClickHouseServerStub.withServer(fails = _.startsWith("CREATE DATABASE")) { server =>
+      val catalog = new ClickHouseCatalog
+      catalog.initialize(
+        "clickhouse",
+        new CaseInsensitiveStringMap(Map(
+          CATALOG_PROP_HOST -> server.node.host,
+          CATALOG_PROP_HTTP_PORT -> server.node.port.toString,
+          CATALOG_PROP_TZ -> "client"
+        ).asJava)
+      )
+      intercept[CHException](catalog.createNamespace(Array("db"), Collections.emptyMap()))
+    }
   }
 }

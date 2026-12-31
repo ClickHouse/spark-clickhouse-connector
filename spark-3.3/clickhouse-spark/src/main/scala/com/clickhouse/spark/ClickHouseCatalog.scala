@@ -352,7 +352,12 @@ class ClickHouseCatalog extends TableCatalog
   override def createNamespace(namespace: Array[String], metadata: util.Map[String, String]): Unit = namespace match {
     case Array(database) =>
       val onClusterClause = metadata.asScala.get("cluster").map(c => s"ON CLUSTER $c").getOrElse("")
-      nodeClient.syncQueryOutputJSONEachRow(s"CREATE DATABASE ${quoted(database)} $onClusterClause")
+      nodeClient.syncQueryOutputJSONEachRow(s"CREATE DATABASE ${quoted(database)} $onClusterClause") match {
+        case Left(exception) if exception.code == DATABASE_ALREADY_EXISTS.code =>
+          throw new NamespaceAlreadyExistsException(namespace)
+        case Left(rethrow) => throw rethrow
+        case Right(_) =>
+      }
   }
 
   @throws[NoSuchNamespaceException]

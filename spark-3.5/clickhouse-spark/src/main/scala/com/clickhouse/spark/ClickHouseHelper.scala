@@ -378,17 +378,12 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     cluster: Option[String] = None
   )(implicit
     nodeClient: NodeClient
-  ): Boolean =
-    nodeClient.syncQueryOutputJSONEachRow(
+  ): Unit =
+    nodeClient.syncQueryAndCheckOutputJSONEachRow(
       s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER $c").getOrElse("")} DELETE WHERE $deleteExpr",
       // https://clickhouse.com/docs/en/sql-reference/statements/alter/#synchronicity-of-alter-queries
       Map("mutations_sync" -> "2")
-    ) match {
-      case Right(_) => true
-      case Left(ex: CHException) =>
-        log.error(s"[${ex.code}]: ${ex.getMessage}")
-        false
-    }
+    )
 
   def truncateTable(
     database: String,

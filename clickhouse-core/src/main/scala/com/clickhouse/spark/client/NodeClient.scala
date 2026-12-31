@@ -14,14 +14,13 @@
 
 package com.clickhouse.spark.client
 
-import com.clickhouse.client.api.{Client, ServerException}
+import com.clickhouse.client.api.{Client, ClientConfigProperties, ServerException}
 import com.clickhouse.client.api.insert.{InsertResponse, InsertSettings}
 import com.clickhouse.client.api.query.{QueryResponse, QuerySettings}
 import com.clickhouse.data.ClickHouseFormat
 import com.clickhouse.shaded.org.apache.commons.io.IOUtils
 import com.clickhouse.spark.Logging
 
-import java.util.concurrent.TimeUnit
 import com.clickhouse.spark.exception.{CHClientException, CHException, CHServerException}
 import com.clickhouse.spark.format.{
   JSONCompactEachRowWithNamesAndTypesSimpleOutput,
@@ -35,6 +34,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 
 import java.io.{ByteArrayInputStream, InputStream}
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import scala.util.{Failure, Success, Try}
 
@@ -199,9 +199,17 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     val clickHouseFormat = ClickHouseFormat.valueOf(outputFormat)
     querySettings.setFormat(clickHouseFormat)
     querySettings.setQueryId(queryId)
+    if (!nodeSpec.options.containsKey(ClientConfigProperties.SOCKET_OPERATION_TIMEOUT.getKey)) {
+      querySettings.setNetworkTimeout(queryTimeoutMs, ChronoUnit.MILLIS)
+    }
     settings.foreach { case (k, v) => querySettings.setOption(k, v) }
-    Try(client.query(sql, querySettings).get(queryTimeoutMs, TimeUnit.MILLISECONDS)) match {
-      case Success(response: QueryResponse) => Right(deserializer(response.getInputStream))
+    Try(client.query(sql, querySettings).get()).flatMap { response =>
+      val output = Try(deserializer(response.getInputStream))
+      // Closing fails after a timeout too, which must not replace the timeout error
+      Try(response.close()).failed.foreach(ex => log.debug(s"Failed to close the response of query $queryId", ex))
+      output
+    } match {
+      case Success(output) => Right(output)
       case Failure(se: ServerException) => Left(CHServerException(se.getCode, se.getMessage, Some(nodeSpec), Some(se)))
       case Failure(ex: Exception) => Left(CHClientException(ex.getMessage, Some(nodeSpec), Some(ex)))
     }
@@ -234,7 +242,7 @@ class NodeClient(val nodeSpec: NodeSpec, queryTimeoutMs: Long = NodeClient.DEFAU
     querySettings.setQueryId(queryId)
     settings.foreach { case (k, v) => querySettings.setOption(k, v) }
 
-    Try(client.query(sql, querySettings).get(queryTimeoutMs, TimeUnit.MILLISECONDS)) match {
+    Try(client.query(sql, querySettings).get()) match {
       case Success(response: QueryResponse) => response
       case Failure(se: ServerException) => throw CHServerException(se.getCode, se.getMessage, Some(nodeSpec), Some(se))
       case Failure(ex: Exception) => throw CHClientException(ex.getMessage, Some(nodeSpec), Some(ex))

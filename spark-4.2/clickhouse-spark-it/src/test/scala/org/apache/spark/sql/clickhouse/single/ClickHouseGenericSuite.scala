@@ -18,14 +18,18 @@ import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
 import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseInputPartition, ClickHouseRowReader}
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.catalyst.analysis.NamespaceAlreadyExistsException
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
   READ_SPLIT_STRATEGY,
   SPLIT_STRATEGY_BY_PRIMARY_KEY
 }
+import org.apache.spark.sql.connector.catalog.SupportsNamespaces
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.types._
 import org.scalatest.tags.Cloud
+
+import java.util.Collections
 
 @Cloud
 class ClickHouseCloudGenericSuite extends ClickHouseGenericSuite with ClickHouseCloudMixIn
@@ -65,6 +69,15 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
         Row("system") :: Nil
       )
       assert(spark.sql("SHOW tables").where($"tableName" === "contributors").count === 1)
+    }
+  }
+
+  test("creating a database that exists fails") {
+    val db = if (useSuiteLevelDatabase) s"${testDatabaseName}_exists" else "db_exists"
+    withDatabase(db) {
+      spark.sql(s"CREATE DATABASE $db")
+      val catalog = spark.sessionState.catalogManager.catalog("clickhouse").asInstanceOf[SupportsNamespaces]
+      intercept[NamespaceAlreadyExistsException](catalog.createNamespace(Array(db), Collections.emptyMap()))
     }
   }
 
