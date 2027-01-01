@@ -15,6 +15,7 @@
 package com.clickhouse.spark
 
 import com.clickhouse.client.ClickHouseProtocol
+import com.clickhouse.client.api.ClientConfigProperties
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.NullNode
 import org.apache.spark.sql.catalyst.SQLConfHelper
@@ -27,7 +28,7 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import com.clickhouse.spark.Constants._
 import com.clickhouse.spark.Utils.dateTimeFmt
 import com.clickhouse.spark.client.NodeClient
-import com.clickhouse.spark.exception.{CHClientException, CHException}
+import com.clickhouse.spark.exception.CHClientException
 import com.clickhouse.spark.spec._
 
 import java.time.{LocalDateTime, ZoneId}
@@ -350,15 +351,12 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     cluster: Option[String] = None
   )(implicit
     nodeClient: NodeClient
-  ): Boolean =
-    nodeClient.syncQueryOutputJSONEachRow(
-      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER $c").getOrElse("")} DROP PARTITION $partitionExpr"
-    ) match {
-      case Right(_) => true
-      case Left(ex: CHException) =>
-        log.error(s"[${ex.code}]: ${ex.getMessage}")
-        false
-    }
+  ): Boolean = {
+    nodeClient.syncQueryAndCheckOutputJSONEachRow(
+      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER `$c`").getOrElse("")} DROP PARTITION $partitionExpr"
+    )
+    true
+  }
 
   def delete(
     database: String,
@@ -367,17 +365,18 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     cluster: Option[String] = None
   )(implicit
     nodeClient: NodeClient
-  ): Boolean =
-    nodeClient.syncQueryOutputJSONEachRow(
-      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER $c").getOrElse("")} DELETE WHERE $deleteExpr",
+  ): Unit = {
+    val mutationsSync = ClientConfigProperties.serverSetting("mutations_sync")
+    nodeClient.syncQueryAndCheckOutputJSONEachRow(
+      s"ALTER TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER `$c`").getOrElse("")} DELETE WHERE $deleteExpr",
       // https://clickhouse.com/docs/en/sql-reference/statements/alter/#synchronicity-of-alter-queries
-      Map("mutations_sync" -> "2")
-    ) match {
-      case Right(_) => true
-      case Left(ex: CHException) =>
-        log.error(s"[${ex.code}]: ${ex.getMessage}")
-        false
-    }
+      // ClickHouse sends nothing until the mutation has finished on every replica, so there is no timeout
+      Map(
+        mutationsSync -> nodeClient.nodeSpec.options.getOrDefault(mutationsSync, "2"),
+        ClientConfigProperties.SOCKET_OPERATION_TIMEOUT.getKey -> "0"
+      )
+    )
+  }
 
   def truncateTable(
     database: String,
@@ -385,12 +384,10 @@ trait ClickHouseHelper extends SQLConfHelper with Logging {
     cluster: Option[String] = None
   )(implicit
     nodeClient: NodeClient
-  ): Boolean = nodeClient.syncQueryOutputJSONEachRow(
-    s"TRUNCATE TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER $c").getOrElse("")}"
-  ) match {
-    case Right(_) => true
-    case Left(ex: CHException) =>
-      log.error(s"[${ex.code}]: ${ex.getMessage}")
-      false
+  ): Boolean = {
+    nodeClient.syncQueryAndCheckOutputJSONEachRow(
+      s"TRUNCATE TABLE `$database`.`$table` ${cluster.map(c => s"ON CLUSTER `$c`").getOrElse("")}"
+    )
+    true
   }
 }

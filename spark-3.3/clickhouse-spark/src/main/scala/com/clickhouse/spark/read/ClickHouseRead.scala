@@ -16,7 +16,7 @@ package com.clickhouse.spark.read
 
 import com.clickhouse.spark.client.NodeClient
 import com.clickhouse.spark.exception.CHClientException
-import com.clickhouse.spark.read.format.{ClickHouseBinaryReader, ClickHouseJsonReader}
+import com.clickhouse.spark.read.format.{ClickHouseArrowReader, ClickHouseBinaryReader, ClickHouseJsonReader}
 import com.clickhouse.spark.read.split.TaskSplit
 import com.clickhouse.spark.read.split.TaskSplit._
 import com.clickhouse.spark.read.split.partition.TablePartition
@@ -32,6 +32,7 @@ import org.apache.spark.sql.connector.read._
 import org.apache.spark.sql.connector.read.partitioning.{Partitioning, UnknownPartitioning}
 import org.apache.spark.sql.sources.Filter
 import org.apache.spark.sql.types.{ArrayType, DataType, MapType, StructType}
+import org.apache.spark.sql.vectorized.ColumnarBatch
 import com.clickhouse.spark._
 import com.clickhouse.spark.telemetry.{UserAnalytics, UserAnalyticsEvents, UserAnalyticsFactory}
 import com.clickhouse.spark.expr.ExprRender
@@ -179,20 +180,7 @@ class ClickHouseScanBuilder(
     this._readSchema = StructType(_readSchema.filter(field => requiredCols.contains(field.name)))
   }
 
-  /** The pruned read schema must not contain placeholder [[ClickHouseUnsupportedType]] columns. */
-  private def validateReadSchema(): Unit = {
-    val unsupportedColumns = ClickHouseUnsupportedType.unsupportedColumns(_readSchema)
-    if (unsupportedColumns.nonEmpty) {
-      throw CHClientException(
-        s"Can not read columns with unsupported ClickHouse types: " +
-          s"${ColumnUtils.renderColumns(unsupportedColumns)}. " +
-          "Select only the supported columns explicitly instead of referencing these columns (e.g. via SELECT *)."
-      )
-    }
-  }
-
-  override def build(): Scan = {
-    validateReadSchema()
+  override def build(): Scan =
     new ClickHouseBatchScan(
       scanJob.copy(
         readSchema = _readSchema,
@@ -205,7 +193,6 @@ class ClickHouseScanBuilder(
       tableColumns,
       defaultParallelism
     )
-  }
 }
 
 class ClickHouseBatchScan(
@@ -228,6 +215,9 @@ class ClickHouseBatchScan(
 
   // the one place a split becomes tasks: each names its table, its filter and the nodes to read from
   @transient lazy val inputPartitions: Array[ClickHouseInputPartition] = {
+    // Checked before the split is planned, as that queries ClickHouse, and not when the scan is built: DESCRIBE
+    // TABLE EXTENDED on Spark 4 builds an unpruned scan only to look for statistics, and must not fail.
+    validateReadSchema()
     logSplit(taskSplit)
     val tasks = taskSplit match {
       case OneTask(_, table, nodes) => Seq(ClickHouseInputPartition(table, None, nodes))
@@ -254,6 +244,18 @@ class ClickHouseBatchScan(
 
   override def toBatch: Batch = this
 
+  /** The pruned read schema must not contain placeholder [[ClickHouseUnsupportedType]] columns. */
+  private def validateReadSchema(): Unit = {
+    val unsupportedColumns = ClickHouseUnsupportedType.unsupportedColumns(scanJob.readSchema)
+    if (unsupportedColumns.nonEmpty) {
+      throw CHClientException(
+        s"Can not read columns with unsupported ClickHouse types: " +
+          s"${ColumnUtils.renderColumns(unsupportedColumns)}. " +
+          "Select only the supported columns explicitly instead of referencing these columns (e.g. via SELECT *)."
+      )
+    }
+  }
+
   // may contains meta columns
   override def readSchema(): StructType = scanJob.readSchema
 
@@ -271,16 +273,26 @@ class ClickHouseBatchScan(
     this
   }
 
+  private def finalScanJob: ScanJobDescription =
+    scanJob.copy(filters = scanJob.filters ++ compilePushedFilters(runtimeFilters.toSeq))
+
   override def createReader(_partition: InputPartition): PartitionReader[InternalRow] = {
     val format = scanJob.readOptions.format
     val partition = _partition.asInstanceOf[ClickHouseInputPartition]
-    val finalScanJob = scanJob.copy(filters = scanJob.filters ++ compilePushedFilters(runtimeFilters.toSeq))
     format match {
       case "json" => new ClickHouseJsonReader(finalScanJob, partition)
       case "binary" => new ClickHouseBinaryReader(finalScanJob, partition)
       case unsupported => throw CHClientException(s"Unsupported read format: $unsupported")
     }
   }
+
+  // arrow is read in column batches, the other formats in rows
+  private def readsArrow: Boolean = scanJob.readOptions.format == "arrow"
+
+  override def supportColumnarReads(partition: InputPartition): Boolean = readsArrow
+
+  override def createColumnarReader(partition: InputPartition): PartitionReader[ColumnarBatch] =
+    new ClickHouseArrowReader(finalScanJob, partition.asInstanceOf[ClickHouseInputPartition])
 
   override def supportedCustomMetrics(): Array[CustomMetric] = Array(
     BlocksReadMetric(),

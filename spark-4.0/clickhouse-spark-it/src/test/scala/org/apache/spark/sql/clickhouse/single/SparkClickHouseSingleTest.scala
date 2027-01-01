@@ -15,7 +15,8 @@
 package org.apache.spark.sql.clickhouse.single
 
 import com.clickhouse.spark.base.{ClickHouseProvider, ClickHouseSingleMixIn, RetryUtils}
-import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseReader}
+import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseRowReader}
+import com.clickhouse.spark.read.format.ClickHouseArrowReader
 import org.apache.spark.SparkConf
 import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.clickhouse.SparkTest
@@ -60,8 +61,15 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
       .getOrElse(fail(s"no ClickHouse scan in ${df.queryExecution.sparkPlan}"))
       .asInstanceOf[ClickHouseBatchScan]
     scan.planInputPartitions.toSeq.map { partition =>
-      val reader = scan.createReader(partition).asInstanceOf[ClickHouseReader[_]]
-      try reader.scanQuery.replaceAll("\\s+", " ").trim
+      val (reader, query) =
+        if (scan.supportColumnarReads(partition)) {
+          val arrow = scan.createColumnarReader(partition).asInstanceOf[ClickHouseArrowReader]
+          (arrow, arrow.query)
+        } else {
+          val row = scan.createReader(partition).asInstanceOf[ClickHouseRowReader[_]]
+          (row, row.query)
+        }
+      try query.sql.replaceAll("\\s+", " ").trim
       finally reader.close()
     }
   }
@@ -109,8 +117,10 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     .set("spark.sql.catalog.clickhouse.password", clickhousePassword)
     .set("spark.sql.catalog.clickhouse.database", clickhouseDatabase)
     .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert", "1")
+    .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_create_if_not_exists", isCloud.toString)
     .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_wait_for_async_insert", "1")
     .set("spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert_deduplicate", "0")
+    .setAll(cloudInsertOptions.map { case (k, v) => s"spark.sql.catalog.clickhouse.$k" -> v })
     .set("spark.sql.catalog.clickhouse.option.ssl", isSslEnabled.toString)
     // extended configurations
     .set("spark.clickhouse.write.batchSize", "2")
@@ -121,6 +131,9 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     .set("spark.clickhouse.read.format", "json")
     .set("spark.clickhouse.write.format", "json")
     .setAll(cloudReadSettings)
+
+  private def cloudInsertOptions: Map[String, String] =
+    if (isCloud) Map("option.clickhouse_setting_deduplicate_insert" -> "disable") else Map.empty
 
   /**
    * On Cloud a read may be routed to a replica that has not yet caught up with a just-committed
@@ -149,10 +162,11 @@ trait SparkClickHouseSingleTest extends SparkTest with ClickHouseProvider with B
     "password" -> clickhousePassword,
     "database" -> clickhouseDatabase,
     "option.clickhouse_setting_async_insert" -> "1",
+    "option.clickhouse_setting_create_if_not_exists" -> isCloud.toString,
     "option.clickhouse_setting_wait_for_async_insert" -> "1",
     "option.clickhouse_setting_async_insert_deduplicate" -> "0",
     "option.ssl" -> isSslEnabled.toString
-  )
+  ) ++ cloudInsertOptions
 
   def withTable(
     db: String,

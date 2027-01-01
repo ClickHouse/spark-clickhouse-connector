@@ -119,8 +119,15 @@ object TypeTables {
     scalar("datetime32", "DateTime32", timestamp(), "1970-01-01 00:00:00", "2024-03-15 10:20:30", "2106-02-07 06:28:15"),
     scalar("datetime_tokyo", "DateTime('Asia/Tokyo')", timestamp("Asia/Tokyo"), "1970-01-01 09:00:00", "2024-03-15 10:20:30", "2106-02-07 15:28:15"),
     scalar("datetime64_0", "DateTime64(0)", timestamp(), "1900-01-01 00:00:00", "2024-03-15 10:20:30", "2299-12-31 23:59:59"),
+    scalar("datetime64_1", "DateTime64(1)", timestamp(), "1900-01-01 00:00:00.1", "2024-03-15 10:20:30.1", "2299-12-31 23:59:59.9"),
+    scalar("datetime64_2", "DateTime64(2)", timestamp(), "1900-01-01 00:00:00.01", "2024-03-15 10:20:30.12", "2299-12-31 23:59:59.99"),
     scalar("datetime64_3", "DateTime64(3)", timestamp(), "1900-01-01 00:00:00.001", "2024-03-15 10:20:30.123", "2299-12-31 23:59:59.999"),
+    scalar("datetime64_4", "DateTime64(4)", timestamp(), "1900-01-01 00:00:00.0001", "2024-03-15 10:20:30.1234", "2299-12-31 23:59:59.9999"),
+    scalar("datetime64_5", "DateTime64(5)", timestamp(), "1900-01-01 00:00:00.00001", "2024-03-15 10:20:30.12345", "2299-12-31 23:59:59.99999"),
     scalar("datetime64_6", "DateTime64(6)", timestamp(), "1900-01-01 00:00:00.000001", "2024-03-15 10:20:30.123456", "2299-12-31 23:59:59.999999"),
+    // Arrow holds these three in nanoseconds, which end in 2262
+    scalar("datetime64_7", "DateTime64(7)", timestamp(), "1900-01-01 00:00:00.0000001", "2024-03-15 10:20:30.1234567", "2262-04-11 23:47:16.8547758"),
+    scalar("datetime64_8", "DateTime64(8)", timestamp(), "1900-01-01 00:00:00.00000001", "2024-03-15 10:20:30.12345678", "2262-04-11 23:47:16.85477580"),
     scalar("datetime64_9", "DateTime64(9)", timestamp(), "1900-01-01 00:00:00.000000001", "2024-03-15 10:20:30.123456789", "2262-04-11 23:47:16.854775807"),
     scalar("datetime64_new_york", "DateTime64(3, 'America/New_York')", timestamp("America/New_York"), "1900-01-01 00:00:00.001", "2024-03-15 10:20:30.123", "2299-12-31 18:59:59.999"),
     scalar("string", "String", string, "", "it's \"quoted\" \\ 世界 🎉\n", "z" * 10000),
@@ -135,10 +142,14 @@ object TypeTables {
     scalar("enum16", "Enum16('low' = -32768, 'mid' = 0, 'high' = 32767)", string, "low", "mid", "high")
   )
 
+  /** The same for NaN and infinity, which JSON has no number for: Spark prints them as text. */
+  private val nanAndInfinity = Seq(
+    scalar("float32_nan_inf", "Float32", float, "-Infinity", "NaN", "Infinity"),
+    scalar("float64_nan_inf", "Float64", double, "-Infinity", "NaN", "Infinity")
+  )
+
   /** The same for values that a JSON document can't hold. */
   private val scalarsNotInJson = Seq(
-    scalar("float32_nan_inf", "Float32", float, "-Infinity", "NaN", "Infinity"),
-    scalar("float64_nan_inf", "Float64", double, "-Infinity", "NaN", "Infinity"),
     scalar("fixed_string_not_utf8", "FixedString(4)", bytes, "\u0080\u0080\u0080\u0080", "a\u00FE\u00C3\u0028", "\u00FF\u00FF\u00FF\u00FF"),
     scalar("interval_year", "IntervalYear", SparkType("interval year")(n => Period.ofYears(n.toInt)), "-1", "0", "1"),
     scalar("interval_month", "IntervalMonth", SparkType("interval month")(n => Period.ofMonths(n.toInt)), "-1", "0", "1"),
@@ -179,15 +190,21 @@ object TypeTables {
   /** Types without a Spark type: name, ClickHouse type and an SQL literal. One can make its whole table unreadable. */
   private val unsupportedTables = Seq(
     unsupportedType("time", "Time", "'10:20:30'", since = Some("25.12")),
+    unsupportedType("time64", "Time64(3)", "'10:20:30.123'", since = Some("25.12")),
     unsupportedType("bfloat16", "BFloat16", "1.5"),
     unsupportedType("dynamic", "Dynamic", "42"),
     unsupportedType("point", "Point", "(1, 2)"),
+    unsupportedType("polygon", "Polygon", "[[(0, 0), (1, 0), (1, 1)]]"),
+    unsupportedType("aggregate_function", "AggregateFunction(sum, Int32)", "arrayReduce('sumState', [toInt32(1)])"),
+    unsupportedType("nested", "Nested(a Int32, b String)", "[(1, 'x')]", settings = Map("flatten_nested" -> "0")),
+    unsupportedType("interval_week", "IntervalWeek", "1"),
+    unsupportedType("interval_quarter", "IntervalQuarter", "1"),
     unsupportedType("decimal_76_10", "Decimal(76, 10)", "1.5"),
     unsupportedType("variant", "Variant(Int64, String)", "42", spark = "3.")
   )
   // format: on
 
-  private val everyScalar = scalars ++ scalarsNotInJson
+  private val everyScalar = scalars ++ nanAndInfinity ++ scalarsNotInJson
   private val flatObjects = documents.head
   private val int32 = scalar("int32", "Int32", int, "1", "2", "3")
   private val namedTuple =
@@ -234,6 +251,7 @@ object TypeTables {
       scalars.map(typedPath) ++
         scalars.map(c => typedPath(nullable(c))) ++
         scalars.map(c => typedPath(array(c))) ++
+        nanAndInfinity.map(typedPath) ++
         documents ++
         Seq(nullable(flatObjects))
     ),
@@ -245,6 +263,7 @@ object TypeTables {
     TypeTable(
       "variant_types",
       scalars.map(variant) ++
+        nanAndInfinity.map(variant) ++
         mixedVariants ++
         Seq(
           withNullRow(mixedVariants.head),
@@ -261,6 +280,34 @@ object TypeTables {
     val tables = supportedTables.filter(table => sparkVersion.startsWith(table.spark))
     if (sparkVersion.startsWith("3.")) tables.map(jsonAsString) else tables
   }
+
+  /**
+   * Values outside the range of their ClickHouse type, which ClickHouse's own INSERT clamps or wraps around. Only for
+   * writes: a read gets the stored value, not the one in the table.
+   */
+  private val outOfRangeTable = TypeTable(
+    "out_of_range_types",
+    Seq(
+      scalar("date", "Date", date, "1969-12-31", "1900-01-01", "2150-01-01"),
+      scalar("date32", "Date32", date, "1899-12-31", "1000-01-01", "2300-01-01"),
+      scalar("datetime", "DateTime", timestamp(), "1969-12-31 23:59:59", "1900-01-01 00:00:00", "2107-01-01 00:00:00"),
+      scalar(
+        "datetime64_3",
+        "DateTime64(3)",
+        timestamp(),
+        "1899-12-31 23:59:59.999",
+        "1000-01-01 00:00:00.000",
+        "2300-01-01 00:00:00.000"
+      ),
+      scalar("uint8", "UInt8", smallint, "-1", "256", "-128"),
+      scalar("uint16", "UInt16", int, "-1", "65536", "-32768"),
+      scalar("uint32", "UInt32", bigint, "-1", "4294967296", "-2147483648"),
+      scalar("uint64", "UInt64", decimal(20, 0), "-1", "18446744073709551616", "-9223372036854775808")
+    )
+  )
+
+  /** The tables only the write tests use. */
+  def writeOnly(sparkVersion: String): Seq[TypeTable] = Seq(outOfRangeTable)
 
   /** The tables with a type Spark can't hold. */
   def unsupported(sparkVersion: String): Seq[TypeTable] =
@@ -331,10 +378,11 @@ object TypeTables {
     clickhouseType: String,
     sql: String,
     since: Option[String] = None,
-    spark: String = ""
+    spark: String = "",
+    settings: Map[String, String] = Map.empty
   ): TypeTable = {
     val column = TypeColumn(name, clickhouseType, "unsupported", Seq.fill(3)(Unreadable(sql)))
-    TypeTable(s"unsupported_$name", Seq(column), since = since, spark = spark)
+    TypeTable(s"unsupported_$name", Seq(column), settings, since, spark)
   }
 
   /** The value in a VALUES list. */
@@ -354,10 +402,12 @@ object TypeTables {
   private def toJson(value: Any, quoteNumbers: Boolean): String = value match {
     case null => "null"
     case Scalar(_, boolean: java.lang.Boolean) => boolean.toString
-    case Scalar(_, number: Number) if !quoteNumbers => number.toString
+    case Scalar(_, number: Number) if !quoteNumbers && isFinite(number) => number.toString
     case Scalar(text, _) => new TextNode(text).toString
     case items: Seq[_] => items.map(toJson(_, quoteNumbers)).mkString("[", ", ", "]")
   }
+
+  private def isFinite(number: Number): Boolean = !number.doubleValue.isNaN && !number.doubleValue.isInfinite
 
   private def quote(text: String): String = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 

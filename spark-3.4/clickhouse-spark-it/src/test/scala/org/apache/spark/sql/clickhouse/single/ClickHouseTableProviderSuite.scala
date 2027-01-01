@@ -215,27 +215,10 @@ abstract class ClickHouseTableProviderSuite extends SparkClickHouseSingleTest {
       val filtered1 = spark.read.format("clickhouse").options(options).load().filter("value > 90")
       val result1 = filtered1.collect() // Force execution
 
-      runClickHouseSQL("SYSTEM FLUSH LOGS").collect()
-
-      val dbName = if (useSuiteLevelDatabase) testDatabaseName else "filter_db"
-      val recentQueriesDF = runClickHouseSQL(
-        s"""SELECT query FROM system.query_log 
-           |WHERE type = 'QueryFinish' 
-           |  AND query LIKE '%$dbName%test_filter%'
-           |  AND query LIKE '%SELECT%'
-           |  AND event_time > now() - INTERVAL 10 SECOND
-           |ORDER BY event_time DESC
-           |LIMIT 5""".stripMargin
-      )
-
-      val recentQueries = recentQueriesDF.collect().map(_.getString(0))
-
-      val hasFilter = recentQueries.exists(query =>
-        query.contains("WHERE") && query.contains("`value` > 90")
-      )
+      val queries1 = scanQueries(filtered1)
       assert(
-        hasFilter,
-        s"Query should contain WHERE clause with 'value > 90' filter. Recent queries: ${recentQueries.mkString("; ")}"
+        queries1.nonEmpty && queries1.forall(q => q.contains("WHERE") && q.contains("`value` > 90")),
+        s"Query should contain WHERE clause with 'value > 90' filter. Scan queries: ${queries1.mkString("; ")}"
       )
 
       assert(result1.length == 3)
@@ -247,27 +230,10 @@ abstract class ClickHouseTableProviderSuite extends SparkClickHouseSingleTest {
       val filtered2 = spark.read.format("clickhouse").options(options).load().filter("name = 'Bob'")
       val result2 = filtered2.collect()
 
-      runClickHouseSQL("SYSTEM FLUSH LOGS").collect()
-
-      val recentQueries2DF = runClickHouseSQL(
-        s"""SELECT query FROM system.query_log 
-           |WHERE type = 'QueryFinish' 
-           |  AND query LIKE '%$dbName%test_filter%'
-           |  AND query LIKE '%SELECT%'
-           |  AND query LIKE '%name%'
-           |  AND event_time > now() - INTERVAL 10 SECOND
-           |ORDER BY event_time DESC
-           |LIMIT 5""".stripMargin
-      )
-
-      val recentQueries2 = recentQueries2DF.collect().map(_.getString(0))
-
-      val hasNameFilter = recentQueries2.exists(query =>
-        query.contains("WHERE") && query.contains("`name` = 'Bob'")
-      )
+      val queries2 = scanQueries(filtered2)
       assert(
-        hasNameFilter,
-        s"Query should contain WHERE clause with 'name = Bob' filter. Recent queries: ${recentQueries2.mkString("; ")}"
+        queries2.nonEmpty && queries2.forall(q => q.contains("WHERE") && q.contains("`name` = 'Bob'")),
+        s"Query should contain WHERE clause with 'name = Bob' filter. Scan queries: ${queries2.mkString("; ")}"
       )
 
       assert(result2.length == 1)
@@ -277,26 +243,12 @@ abstract class ClickHouseTableProviderSuite extends SparkClickHouseSingleTest {
         .filter("value > 90 AND id < 5")
       val result3 = filtered3.collect()
 
-      runClickHouseSQL("SYSTEM FLUSH LOGS").collect()
-
-      val recentQueries3DF = runClickHouseSQL(
-        s"""SELECT query FROM system.query_log 
-           |WHERE type = 'QueryFinish' 
-           |  AND query LIKE '%$dbName%test_filter%'
-           |  AND query LIKE '%SELECT%'
-           |  AND event_time > now() - INTERVAL 10 SECOND
-           |ORDER BY event_time DESC
-           |LIMIT 5""".stripMargin
-      )
-
-      val recentQueries3 = recentQueries3DF.collect().map(_.getString(0))
-
-      val hasCombinedFilter = recentQueries3.exists(query =>
-        query.contains("WHERE") && query.contains("`value` > 90") && query.contains("`id` < 5")
-      )
+      val queries3 = scanQueries(filtered3)
       assert(
-        hasCombinedFilter,
-        s"Query should contain WHERE clause with 'value > 90 AND id < 5' filters. Recent queries: ${recentQueries3.mkString("; ")}"
+        queries3.nonEmpty && queries3.forall(q =>
+          q.contains("WHERE") && q.contains("`value` > 90") && q.contains("`id` < 5")
+        ),
+        s"Query should contain WHERE clause with 'value > 90 AND id < 5' filters. Scan queries: ${queries3.mkString("; ")}"
       )
 
       assert(result3.length == 2)
@@ -322,32 +274,14 @@ abstract class ClickHouseTableProviderSuite extends SparkClickHouseSingleTest {
       val selected = spark.read.format("clickhouse").options(options).load().select("id", "name")
       selected.show()
 
-      runClickHouseSQL("SYSTEM FLUSH LOGS").collect()
-
-      val dbName = if (useSuiteLevelDatabase) testDatabaseName else "prune_db"
-      val recentQueriesDF = runClickHouseSQL(
-        s"""SELECT query FROM system.query_log 
-           |WHERE type = 'QueryFinish' 
-           |  AND query LIKE '%$dbName%test_prune%'
-           |  AND query LIKE '%SELECT%'
-           |  AND event_time > now() - INTERVAL 10 SECOND
-           |ORDER BY event_time DESC
-           |LIMIT 5""".stripMargin
-      )
-
-      val recentQueries = recentQueriesDF.collect().map(_.getString(0))
-
       // Check that the query only selects id and name columns, not value or created
-      val hasPrunedColumns = recentQueries.exists(query =>
-        query.contains("SELECT") &&
-          query.contains("`id`") &&
-          query.contains("`name`") &&
-          !query.contains("`value`") &&
-          !query.contains("`created`")
-      )
+      val queries = scanQueries(selected)
       assert(
-        hasPrunedColumns,
-        s"Query should only SELECT id and name columns, not value or created. Recent queries: ${recentQueries.mkString("; ")}"
+        queries.nonEmpty && queries.forall(q =>
+          q.contains("SELECT") && q.contains("`id`") && q.contains("`name`") &&
+            !q.contains("`value`") && !q.contains("`created`")
+        ),
+        s"Query should only SELECT id and name columns, not value or created. Scan queries: ${queries.mkString("; ")}"
       )
 
       assert(selected.schema.length == 2)

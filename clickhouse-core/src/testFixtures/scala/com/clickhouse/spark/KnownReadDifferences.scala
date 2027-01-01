@@ -21,39 +21,46 @@ package com.clickhouse.spark
  * row is an exception to the row above it. Change the table together with the list below.
  *
  * {{{
- * ClickHouse type                                read.format=json          read.format=binary
- * ---------------------------------------------  ------------------------  ------------------------------
- * Bool, Float*, Int* and UInt* up to 38 digits   works                     works
- *   NaN and infinity                             0, or NULL in a Nullable  works
- * Decimal                                        works                     works
- *   16 to 38 digits                              rounded, or fails         works
- *   more than 38 digits                          whole table fails (#638)  whole table fails (#638)
- * Date, Date32, DateTime, DateTime64             works                     works
- *   type with a time zone                        shifted (#615)            works
- * String, LowCardinality(String), UUID, IPv4     works                     works
- * IPv6                                           works                     0:0:0:0:0:0:0:1 for ::1 (#644)
- *   Array that mixes in IPv4-mapped addresses    works                     fails (clickhouse-java#3192)
- * Enum8, Enum16                                  works                     works
- * FixedString                                    works                     works
- *   bytes that are not UTF-8                     fails                     replaced (#642)
- * Interval*                                      fails                     fails
- * Nullable, Array, Tuple                         works                     works
- * Map                                            works                     works
- *   key that is not a string in Spark            fails                     works
- * JSON on Spark 4.x                              works                     works
- *   nested object                                works                     {"a.b": 1} for {"a": {"b": 1}}
- *   array                                        works                     becomes an object
- *   path of type Date, DateTime or Enum          works                     fails
- *   text that looks like a date or time          works                     fails
- *   keys "a" and "a.b" in one document           "a" is lost               works
- * JSON on Spark 3.x                              empty string (#639)       text of a Java object (#639)
- * Variant on Spark 4.x                           works                     works
- *   NULL                                         fails                     fails
- *   array                                        works                     becomes an object
- *   named Tuple                                  works                     becomes an array
- *   Date, DateTime or Enum                       works                     fails
- * Variant on Spark 3.x                           not supported             not supported
- * Time, BFloat16, Dynamic, Point                 not supported             not supported
+ * ClickHouse type                               read.format=json     read.format=binary              read.format=arrow
+ * --------------------------------------------  -------------------  ------------------------------  ------------------
+ * Bool, Float*, Int* and UInt* up to 38 digits  works                works                           works
+ *   NaN and infinity                            0, NULL if Nullable  works                           works
+ * Decimal                                       works                works                           works
+ *   16 to 38 digits                             rounded, or fails    works                           works
+ *   more than 38 digits                         table fails (#638)   table fails (#638)              table fails (#638)
+ * Date, Date32, DateTime, DateTime64            works                works                           works
+ *   DateTime64(7) or (8) after 2262-04-11       works                works                           fails
+ *   type with a time zone                       shifted (#615)       works                           works
+ * String, LowCardinality(String), UUID, IPv4    works                works                           works
+ * IPv6                                          works                0:0:0:0:0:0:0:1 for ::1 (#644)  works
+ *   Array that mixes in IPv4-mapped addresses   works                fails (clickhouse-java#3192)    works
+ * Enum8, Enum16                                 works                works                           works
+ * FixedString                                   works                works                           works
+ *   bytes that are not UTF-8                    fails                replaced (#642)                 works
+ * IntervalYear to IntervalSecond                fails                fails                           fails
+ * Nullable, Array, Tuple                        works                works                           works
+ * Map                                           works                works                           works
+ *   key that is not a string in Spark           fails                works                           works
+ * JSON on Spark 4.x                             works                works                           works
+ *   nested object                               works                {"a.b": 1} for {"a": {"b": 1}}  works
+ *   array                                       works                becomes an object               works
+ *   path of type Date, DateTime or Enum         works                fails                           works
+ *   text that looks like a date or time         works                fails                           works
+ *   keys "a" and "a.b" in one document          "a" is lost          works                           fails
+ *   Float path that holds NaN or infinity       null                 works                           null
+ * JSON on Spark 3.x                             empty string (#639)  text of a Java object (#639)    works
+ *   keys "a" and "a.b" in one document          empty string (#639)  text of a Java object (#639)    "a" twice in text
+ *   Float path that holds NaN or infinity       empty string (#639)  text of a Java object (#639)    null
+ * Variant on Spark 4.x                          works                works                           works
+ *   NULL                                        fails                fails                           fails
+ *   NaN or infinity                             fails                works                           fails
+ *   array                                       works                becomes an object               works
+ *   named Tuple                                 works                becomes an array                works
+ *   Date, DateTime or Enum                      works                fails                           works
+ * Variant on Spark 3.x                          not supported        not supported                   not supported
+ * Time, Time64, BFloat16, Dynamic, Point,       not supported        not supported                   not supported
+ * Polygon, AggregateFunction, Nested,
+ * IntervalWeek, IntervalQuarter
  * }}}
  *
  * Reading a column that is not supported fails with its name and type, the rest of its table works.
@@ -70,18 +77,21 @@ object KnownReadDifferences {
     KnownDifference(Seq("json"), cause, columns, spark)
   private def binary(cause: String, columns: String, spark: String = "") =
     KnownDifference(Seq("binary"), cause, columns, spark)
-  private def both(cause: String, columns: String, spark: String = "") =
-    KnownDifference(Seq("json", "binary"), cause, columns, spark)
+  private def arrow(cause: String, columns: String, spark: String = "") =
+    KnownDifference(Seq("arrow"), cause, columns, spark)
+  private def every(cause: String, columns: String, spark: String = "") =
+    KnownDifference(Seq("json", "binary", "arrow"), cause, columns, spark)
 
   // format: off
   private val all = Seq(
     json("a JSON column is an empty string (#639)", "json_.*|nested_types.*document.*", spark = "3."),
     binary("a JSON column is the text of a Java object (#639)", "json_.*|nested_types.*document.*", spark = "3."),
 
-    both("intervals have a Spark type, but no reader reads them", ".*interval.*"),
-    both("a NULL Variant fails", "variant_types.nullable_.*"),
-    both("a Decimal of more than 38 digits makes the whole table unreadable (#638)", "unsupported_decimal_76_10.*"),
+    every("intervals have a Spark type, but no reader reads them", "(?!unsupported_).*interval.*"),
+    every("a NULL Variant fails", "variant_types.nullable_.*"),
+    every("a Decimal of more than 38 digits makes the whole table unreadable (#638)", "unsupported_decimal_76_10.*"),
 
+    json("NaN and infinity are null in a JSON path and fail in a Variant", "(json_types.path|variant_types.variant)_.*_nan_inf"),
     json("NaN and infinity become 0, or NULL in a Nullable", ".*_nan_inf"),
     json("a Decimal is rounded to about 16 digits, or fails", ".*decimal(64|128)"),
     json("DateTime('<zone>') is shifted (#615)", "(plain|nullable|nested)_types.*(tokyo|new_york)"),
@@ -94,7 +104,10 @@ object KnownReadDifferences {
     binary("dates, times and enums fail in JSON and Variant", "(json_types.path|variant_types.variant)_(nullable_|array_)?(date|enum).*|json_types.document_dates"),
     binary("arrays become objects in JSON and Variant", "json_.*(path_array|document_(arrays|mixed_(types|array))).*|variant_types.*_arrays"),
     binary("nested objects are flattened to a.b in JSON", "json_types.document_nested_objects"),
-    binary("a named Tuple loses its names in Variant", "variant_types.variant_tuples")
+    binary("a named Tuple loses its names in Variant", "variant_types.variant_tuples"),
+
+    arrow("ClickHouse sends the key a twice in JSON that also has the key a.b", "json_types.document_dotted_keys"),
+    arrow("NaN and infinity are null in a JSON path and fail in a Variant", "(json_types.path|variant_types.variant)_.*_nan_inf")
   )
   // format: on
 

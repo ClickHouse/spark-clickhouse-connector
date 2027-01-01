@@ -32,7 +32,7 @@ object JSONEachRowSimpleOutput {
   def deserialize(input: InputStream): SimpleOutput[ObjectNode] = {
     val records = om.readerFor[ObjectNode]
       .readValues[ObjectNode](input)
-      .asScala.toSeq
+      .asScala.toList
     new JSONEachRowSimpleOutput(records)
   }
 }
@@ -44,7 +44,7 @@ class JSONEachRowSimpleOutput(
 object JSONCompactEachRowWithNamesAndTypesSimpleOutput {
   def deserialize(input: InputStream): SimpleOutput[Array[JsonNode]] with NamesAndTypes = {
     val jsonParser = om.getFactory.createParser(input)
-    val records = om.readValues[Array[JsonNode]](jsonParser).asScala.toSeq
+    val records = om.readValues[Array[JsonNode]](jsonParser).asScala.toList
     new JSONCompactEachRowWithNamesAndTypesSimpleOutput(records)
   }
 }

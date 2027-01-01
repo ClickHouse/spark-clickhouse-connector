@@ -15,6 +15,7 @@
 package com.clickhouse.spark
 
 import com.clickhouse.client.ClickHouseProtocol
+import com.clickhouse.client.api.ClientConfigProperties
 import org.apache.spark.sql.catalyst.analysis._
 import org.apache.spark.sql.clickhouse.{ExprUtils, SchemaUtils}
 import org.apache.spark.sql.connector.catalog._
@@ -311,8 +312,14 @@ class ClickHouseCatalog extends TableCatalog
         val isAtomic = loadNamespaceMetadata(Array(db)).get("engine").equalsIgnoreCase("atomic")
         val syncClause = if (isAtomic) "SYNC" else ""
         // limitation: only support Distribute table, can not handle cases such as drop local table on cluster nodes
-        val clusterClause = cluster.map(c => s"ON CLUSTER ${c.name}").getOrElse("")
-        nodeClient.syncQueryOutputJSONEachRow(s"DROP TABLE `$db`.`$tbl` $clusterClause $syncClause").isRight
+        val clusterClause = cluster.map(c => s"ON CLUSTER ${quoted(c.name)}").getOrElse("")
+        nodeClient.syncQueryAndCheckOutputJSONEachRow(
+          // a Distributed table may exist on some nodes of the cluster only
+          s"DROP TABLE IF EXISTS `$db`.`$tbl` $clusterClause $syncClause",
+          // SYNC waits until the table is no longer in use and its data is removed, so there is no timeout
+          Map(ClientConfigProperties.SOCKET_OPERATION_TIMEOUT.getKey -> "0")
+        )
+        true
     }
   }
 
@@ -355,7 +362,12 @@ class ClickHouseCatalog extends TableCatalog
   override def createNamespace(namespace: Array[String], metadata: util.Map[String, String]): Unit = namespace match {
     case Array(database) =>
       val onClusterClause = metadata.asScala.get("cluster").map(c => s"ON CLUSTER $c").getOrElse("")
-      nodeClient.syncQueryOutputJSONEachRow(s"CREATE DATABASE ${quoted(database)} $onClusterClause")
+      nodeClient.syncQueryOutputJSONEachRow(s"CREATE DATABASE ${quoted(database)} $onClusterClause") match {
+        case Left(exception) if exception.code == DATABASE_ALREADY_EXISTS.code =>
+          throw new NamespaceAlreadyExistsException(namespace)
+        case Left(rethrow) => throw rethrow
+        case Right(_) =>
+      }
   }
 
   @throws[NoSuchNamespaceException]
@@ -369,7 +381,8 @@ class ClickHouseCatalog extends TableCatalog
       if (!cascade && listNamespaces(namespace).nonEmpty) {
         throw new NonEmptyNamespaceException(namespace)
       }
-      nodeClient.syncQueryOutputJSONEachRow(s"DROP DATABASE ${quoted(database)}").isRight
+      nodeClient.syncQueryAndCheckOutputJSONEachRow(s"DROP DATABASE ${quoted(database)}")
+      true
     case _ => false
   }
 

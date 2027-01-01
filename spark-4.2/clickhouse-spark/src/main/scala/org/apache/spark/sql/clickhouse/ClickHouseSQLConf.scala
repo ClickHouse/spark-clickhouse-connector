@@ -235,7 +235,7 @@ object ClickHouseSQLConf {
 
   val READ_FORMAT: ConfigEntry[String] =
     buildConf("spark.clickhouse.read.format")
-      .doc("Serialize format for reading. Supported formats: json, binary")
+      .doc("Serialize format for reading. Supported formats: json, binary, arrow")
       .version("0.6.0")
       .stringConf
       .transform(_.toLowerCase)
@@ -325,9 +325,13 @@ object ClickHouseSQLConf {
 
   val CLIENT_QUERY_TIMEOUT: ConfigEntry[Long] =
     buildConf("spark.clickhouse.client.queryTimeout")
-      .doc("The maximum time the ClickHouse client will wait for a single query or ping " +
-        "operation to complete on a NodeClient. Applied as a future-handle timeout on every " +
-        "client.query(...) and client.ping(...) call.")
+      .doc("The maximum time to wait for ClickHouse to send data on metadata and DDL queries, such as schema " +
+        "lookups, read planning, CREATE TABLE and TRUNCATE. DELETE FROM, DROP TABLE and reads and writes of " +
+        "table data are not limited. The catalog option `option.socket_timeout` (in milliseconds) limits every " +
+        "request and wins over this config. The timeout does not stop the query on the server. To limit how long " +
+        "queries run there, set `max_execution_time` (in seconds) through the catalog option " +
+        "`option.clickhouse_setting_max_execution_time`, or only for reads of table data through " +
+        "`spark.clickhouse.read.settings`.")
       .version("0.10.1")
       .timeConf(TimeUnit.MILLISECONDS)
       .checkValue(_ > 0, "`spark.clickhouse.client.queryTimeout` should be positive.")

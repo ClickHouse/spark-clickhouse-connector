@@ -48,7 +48,7 @@ private[read] class TaskSplitPlanner(
 
   private val queryTimeoutMs: Long = scanJob.readOptions.clientQueryTimeout
 
-  // the server settings the user set, passed through to every task's query; read as ClickHouseReader reads them
+  // the server settings the user set, passed through to every task's query; read as ClickHouseScanQuery reads them
   private val serverPassthroughSettings: Option[String] = conf.getConf(READ_SETTINGS)
 
   // read through its engine, a Distributed table shows neither its partitions nor a primary index
