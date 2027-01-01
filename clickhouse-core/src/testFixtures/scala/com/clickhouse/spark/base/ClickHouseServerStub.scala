@@ -24,10 +24,11 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import scala.collection.JavaConverters._
 import scala.io.Source
 
-/** A local HTTP server in the place of ClickHouse, which fails every query. */
+/** A local HTTP server in the place of ClickHouse, which fails queries or answers them with an empty result. */
 class ClickHouseServerStub private (server: HttpServer) {
 
   private val received = new ConcurrentLinkedQueue[String]
+  private val receivedParams = new ConcurrentLinkedQueue[String]
 
   // uncompressed, so the error can be plain text
   val node: NodeSpec = NodeSpec(
@@ -38,11 +39,16 @@ class ClickHouseServerStub private (server: HttpServer) {
 
   /** Every query received so far, with whitespace collapsed. */
   def queries: Seq[String] = received.asScala.toList
+
+  /** The URL parameters of every query received so far, which carry the server settings. */
+  def params: Seq[Seq[String]] = receivedParams.asScala.toList.map(_.split("&").toSeq)
 }
 
 object ClickHouseServerStub {
 
-  def withFailingServer[T](f: ClickHouseServerStub => T): T = {
+  def withFailingServer[T](f: ClickHouseServerStub => T): T = withServer(_ => true)(f)
+
+  def withServer[T](fails: String => Boolean)(f: ClickHouseServerStub => T): T = {
     val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     val stub = new ClickHouseServerStub(server)
     server.createContext(
@@ -51,9 +57,12 @@ object ClickHouseServerStub {
         override def handle(exchange: HttpExchange): Unit = {
           val query = Source.fromInputStream(exchange.getRequestBody, "UTF-8").mkString.replaceAll("\\s+", " ").trim
           stub.received.add(query)
-          val error = "Code: 395. DB::Exception: boom".getBytes(UTF_8)
-          exchange.sendResponseHeaders(500, error.length)
-          exchange.getResponseBody.write(error)
+          stub.receivedParams.add(exchange.getRequestURI.getQuery)
+          if (fails(query)) {
+            val error = "Code: 395. DB::Exception: boom".getBytes(UTF_8)
+            exchange.sendResponseHeaders(500, error.length)
+            exchange.getResponseBody.write(error)
+          } else exchange.sendResponseHeaders(200, -1)
           exchange.close()
         }
       }

@@ -31,4 +31,27 @@ class ClusterDeleteSuite extends SparkClickHouseClusterTest {
       assert(spark.table(s"$db.$tbl_dist").count() === 3)
     }
   }
+
+  test("delete, truncate and drop a distribute table whose cluster is a macro") {
+    withSimpleDistTableUsingMacro("{cluster}", "single_replica", "db_macro", "tbl_macro", true) {
+      (_, db, tbl_dist, _) =>
+        spark.sql(s"DELETE FROM $db.$tbl_dist WHERE m = 1")
+        assert(spark.table(s"$db.$tbl_dist").count() === 3)
+        spark.sql(s"ALTER TABLE $db.$tbl_dist DROP PARTITION(m = 2)")
+        assert(spark.table(s"$db.$tbl_dist").count() === 2)
+        spark.sql(s"TRUNCATE TABLE $db.$tbl_dist")
+        assert(spark.table(s"$db.$tbl_dist").count() === 0)
+        spark.sql(s"DROP TABLE $db.$tbl_dist")
+        assert(!spark.catalog.tableExists(s"$db.$tbl_dist"))
+    }
+  }
+
+  test("drop a distribute table that exists on one node only") {
+    autoCleanupDistTable("single_replica", "db_one_node", "tbl_one_node") { (cluster, db, tbl_dist, tbl_local) =>
+      runClickHouseSQL(s"CREATE TABLE $db.$tbl_local ON CLUSTER $cluster (id Int64) ENGINE = MergeTree ORDER BY id")
+      runClickHouseSQL(s"CREATE TABLE $db.$tbl_dist (id Int64) ENGINE = Distributed($cluster, $db, $tbl_local, id)")
+      spark.sql(s"DROP TABLE $db.$tbl_dist")
+      assert(!spark.catalog.tableExists(s"$db.$tbl_dist"))
+    }
+  }
 }

@@ -14,18 +14,30 @@
 
 package org.apache.spark.sql.clickhouse.single
 
+import com.clickhouse.spark.ClickHouseCatalog
 import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
+import com.clickhouse.spark.exception.CHServerException
 import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseInputPartition, ClickHouseRowReader}
 import org.apache.spark.sql.{DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
+import org.apache.spark.sql.catalyst.analysis.NamespaceAlreadyExistsException
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
+  CLIENT_QUERY_TIMEOUT,
   READ_SPLIT_BY_PRIMARY_KEY_PARALLELISM_FIXED,
   READ_SPLIT_STRATEGY,
   SPLIT_STRATEGY_BY_PRIMARY_KEY
 }
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.types._
+import org.apache.spark.sql.util.CaseInsensitiveStringMap
+import org.scalatest.concurrent.Eventually._
 import org.scalatest.tags.Cloud
+
+import java.util.Collections
+import scala.collection.JavaConverters._
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration._
 
 @Cloud
 class ClickHouseCloudGenericSuite extends ClickHouseGenericSuite with ClickHouseCloudMixIn
@@ -65,6 +77,58 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
         Row("system") :: Nil
       )
       assert(spark.sql("SHOW tables").where($"tableName" === "contributors").count === 1)
+    }
+  }
+
+  test("creating a database that exists fails") {
+    val db = if (useSuiteLevelDatabase) s"${testDatabaseName}_exists" else "db_exists"
+    withDatabase(db) {
+      spark.sql(s"CREATE DATABASE $db")
+      // the Cloud tests set create_if_not_exists=1, which makes ClickHouse accept a second CREATE DATABASE
+      val options = cmdRunnerOptions + ("option.clickhouse_setting_create_if_not_exists" -> "0")
+      val catalog = new ClickHouseCatalog()
+      catalog.initialize("clickhouse", new CaseInsensitiveStringMap(options.asJava))
+      intercept[NamespaceAlreadyExistsException](catalog.createNamespace(Array(db), Collections.emptyMap()))
+    }
+  }
+
+  test("dropping a table or a database that ClickHouse refuses to drop fails") {
+    val db = if (useSuiteLevelDatabase) s"${testDatabaseName}_refuse" else "db_refuse"
+    val dictDb = s"${db}_dict"
+    withDatabase(dictDb, db) {
+      spark.sql(s"CREATE DATABASE $db")
+      spark.sql(s"CREATE DATABASE $dictDb")
+      runClickHouseSQL(s"CREATE TABLE $db.tbl (id UInt64) ENGINE = MergeTree ORDER BY id")
+      runClickHouseSQL(
+        s"""CREATE DICTIONARY $dictDb.dict (id UInt64) PRIMARY KEY id
+           |SOURCE(CLICKHOUSE(DB '$db' TABLE 'tbl')) LAYOUT(FLAT()) LIFETIME(0)
+           |""".stripMargin
+      )
+      Seq(s"DROP TABLE $db.tbl", s"DROP DATABASE $db CASCADE").foreach { drop =>
+        assert(intercept[CHServerException](spark.sql(drop)).getMessage.contains("HAVE_DEPENDENT_OBJECTS"))
+      }
+    }
+  }
+
+  test("the query timeout does not limit DROP TABLE") {
+    assume(!isCloud, "only a DROP TABLE in an Atomic database waits for the queries that read the table")
+    val schema = StructType(StructField("id", LongType, nullable = false) :: Nil)
+    withTable("db_slow_drop", "tbl_slow_drop", schema) { (actualDb: String, actualTbl: String) =>
+      spark.range(6).toDF("id").writeTo(s"$actualDb.$actualTbl").append
+      val reader = Future(runClickHouseSQL(
+        s"""SELECT sleepEachRow(1) FROM $actualDb.$actualTbl
+           |SETTINGS function_sleep_max_microseconds_per_block = 6000000
+           |""".stripMargin
+      ))
+      eventually(timeout(5.seconds), interval(50.millis)) {
+        val running = s"SELECT 1 FROM system.processes WHERE query LIKE 'SELECT sleepEachRow%$actualTbl%'"
+        assert(runClickHouseSQL(running).count() === 1)
+      }
+      withSQLConf(CLIENT_QUERY_TIMEOUT.key -> "1s") {
+        spark.sql(s"DROP TABLE $actualDb.$actualTbl")
+      }
+      Await.result(reader, 30.seconds)
+      assert(!spark.catalog.tableExists(s"$actualDb.$actualTbl"))
     }
   }
 
