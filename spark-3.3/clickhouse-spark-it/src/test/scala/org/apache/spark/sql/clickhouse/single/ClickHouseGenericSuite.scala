@@ -14,6 +14,7 @@
 
 package org.apache.spark.sql.clickhouse.single
 
+import com.clickhouse.spark.ClickHouseCatalog
 import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
 import com.clickhouse.spark.exception.CHServerException
 import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseInputPartition, ClickHouseRowReader}
@@ -26,13 +27,14 @@ import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
   READ_SPLIT_STRATEGY,
   SPLIT_STRATEGY_BY_PRIMARY_KEY
 }
-import org.apache.spark.sql.connector.catalog.SupportsNamespaces
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.types._
+import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.scalatest.concurrent.Eventually._
 import org.scalatest.tags.Cloud
 
 import java.util.Collections
+import scala.collection.JavaConverters._
 import scala.concurrent.{Await, Future}
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration._
@@ -82,7 +84,10 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
     val db = if (useSuiteLevelDatabase) s"${testDatabaseName}_exists" else "db_exists"
     withDatabase(db) {
       spark.sql(s"CREATE DATABASE $db")
-      val catalog = spark.sessionState.catalogManager.catalog("clickhouse").asInstanceOf[SupportsNamespaces]
+      // the Cloud tests set create_if_not_exists=1, which makes ClickHouse accept a second CREATE DATABASE
+      val options = cmdRunnerOptions + ("option.clickhouse_setting_create_if_not_exists" -> "0")
+      val catalog = new ClickHouseCatalog()
+      catalog.initialize("clickhouse", new CaseInsensitiveStringMap(options.asJava))
       intercept[NamespaceAlreadyExistsException](catalog.createNamespace(Array(db), Collections.emptyMap()))
     }
   }
