@@ -378,7 +378,7 @@ class ClickHouseCatalog extends TableCatalog
   override def dropNamespace(namespace: Array[String], cascade: Boolean): Boolean = namespace match {
     case Array(database) =>
       loadNamespaceMetadata(namespace) // test existing
-      if (!cascade && listNamespaces(namespace).nonEmpty) {
+      if (!cascade && listTables(namespace).nonEmpty) {
         throw new NonEmptyNamespaceException(namespace)
       }
       nodeClient.syncQueryAndCheckOutputJSONEachRow(s"DROP DATABASE ${quoted(database)}")

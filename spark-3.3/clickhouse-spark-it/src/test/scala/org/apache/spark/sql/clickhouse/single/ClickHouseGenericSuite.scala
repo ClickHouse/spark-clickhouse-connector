@@ -18,7 +18,7 @@ import com.clickhouse.spark.ClickHouseCatalog
 import com.clickhouse.spark.base.{ClickHouseCloudMixIn, ClickHouseSingleMixIn}
 import com.clickhouse.spark.exception.CHServerException
 import com.clickhouse.spark.read.{ClickHouseBatchScan, ClickHouseInputPartition, ClickHouseRowReader}
-import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.{AnalysisException, DataFrame, Row}
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.analysis.NamespaceAlreadyExistsException
 import org.apache.spark.sql.clickhouse.ClickHouseSQLConf.{
@@ -137,6 +137,24 @@ abstract class ClickHouseGenericSuite extends SparkClickHouseSingleTest {
       spark.sql("SELECT time_zone FROM `system`.`time_zones` WHERE time_zone = 'Asia/Shanghai'"),
       Row("Asia/Shanghai") :: Nil
     )
+  }
+
+  test("DROP DATABASE keeps a database that has tables unless CASCADE is given") {
+    val db = if (useSuiteLevelDatabase) s"${testDatabaseName}_drop" else "db_drop"
+    withDatabase(db) {
+      spark.sql(s"CREATE DATABASE $db")
+      runClickHouseSQL(s"CREATE TABLE $db.tbl (id Int64) ENGINE = MergeTree ORDER BY id")
+      runClickHouseSQL(s"INSERT INTO $db.tbl VALUES (1), (2)")
+
+      val e = intercept[AnalysisException](spark.sql(s"DROP DATABASE $db"))
+      assert(e.getMessage.contains("Cannot drop a non-empty namespace"))
+      eventuallyOnCloud {
+        checkAnswer(spark.table(s"$db.tbl"), Row(1L) :: Row(2L) :: Nil)
+      }
+
+      spark.sql(s"DROP DATABASE $db CASCADE")
+      checkAnswer(spark.sql(s"SHOW DATABASES LIKE '$db'"), Nil)
+    }
   }
 
   test("clickhouse partition") {
